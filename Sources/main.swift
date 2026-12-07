@@ -771,6 +771,7 @@ final class Engine {
     private var persistentFadeStart: Double?
     private var looping = false                 // крутим эталон по кругу, пока тянут ползунок
     private var phase = Double.random(in: 0..<100)   // накопленный перелив цвета
+    private var light: Double?                        // сглаженная «светлость» фона: меняется плавно, без скачков
     private var lastTick: Double?
     private var frame: UInt32 = 0
 
@@ -867,6 +868,7 @@ final class Engine {
             }
         } else {
             lastTick = nil
+            light = nil                                               // следующее событие начнётся сразу с нужной яркости
             if phase > 2000 { phase = Double.random(in: 0..<100) }   // сбрасываем, только когда на экране ничего нет — без скачка
             return nil
         }
@@ -880,9 +882,13 @@ final class Engine {
             if sh.cf < 2 { sh.cf = sh.cf / 0.55 * 1.2 }          // смена цвета — общим перетеканием, без фронта
         }
         phase += sh.flow * dt
+        // авто-яркость перетекает за ~0.4 с — при смене рабочего стола, темы или обоев прямо посреди анимации
+        let target = s.autoBrightness ? backdrop.light : 0
+        let lt = light.map { $0 + (target - $0) * (1 - exp(-dt / 0.4)) } ?? target
+        light = lt
 
-        let light = s.autoBrightness ? backdrop.light : 0
-        var amp = min(1.2, rawAmp * s.gain * (1 + 0.25 * light))
+        // на светлом фоне свет ярче и плотнее по цвету, иначе он теряется на белом
+        var amp = min(1.25, rawAmp * s.gain * (1 + 0.6 * lt))
         if run.fx.group == .battery { amp = max(amp, rawAmp * 0.75) }      // предупреждение должно быть видно
         let thick = sh.thick * s.thick
         let bloom = max(0.3, s.bloom)
@@ -892,7 +898,7 @@ final class Engine {
         frame &+= 1
         u.ph = Float(phase); u.seed = Float(frame % 4096)
         u.amp = Float(amp); u.thick = Float(thick); u.wob = Float(sh.wob); u.shim = Float(sh.shim)
-        u.sat = Float(s.autoBrightness ? s.satDark + (1.05 - s.satDark) * light : s.satDark)
+        u.sat = Float(s.satDark + (1.15 - s.satDark) * lt)
         u.bloom = Float(bloom)
         u.c1 = Float(sh.c1); u.c2 = Float(sh.c2)
         u.gather = Float(sh.gather); u.spread = Float(sh.spread)
@@ -905,7 +911,8 @@ final class Engine {
 
         let to = Colors.of(run.fx)
         let from = run.fx.from == nil ? to : Colors.from(run.fx)
-        func v(_ c: RGB) -> SIMD4<Float> { SIMD4(Float(c.r / 255), Float(c.g / 255), Float(c.b / 255), 1) }
+        let depth = 1 - 0.22 * lt                                     // «глубина» цвета на светлом
+        func v(_ c: RGB) -> SIMD4<Float> { SIMD4(Float(c.r / 255 * depth), Float(c.g / 255 * depth), Float(c.b / 255 * depth), 1) }
         u.a = (v(from[0]), v(from[1]), v(from[2]), v(from[3]))
         u.b = (v(to[0]), v(to[1]), v(to[2]), v(to[3]))
         return u
