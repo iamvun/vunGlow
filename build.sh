@@ -17,7 +17,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "Компилирую…"
 swiftc -O -swift-version 5 Sources/main.swift -o "$APP/Contents/MacOS/vunGlow" \
-  -framework AppKit -framework SwiftUI -framework IOKit -framework CoreAudio -framework ServiceManagement \
+  -framework AppKit -framework SwiftUI -framework IOKit -framework CoreAudio -framework ServiceManagement -framework Metal -framework QuartzCore \
   || { echo "Сборка не удалась."; exit 1; }
 [ -x "$APP/Contents/MacOS/vunGlow" ] || { echo "Сборка не удалась."; exit 1; }
 

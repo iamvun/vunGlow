@@ -6,10 +6,13 @@
   - AirPods & headphones are detected via the audio output device (no Bluetooth permission);
   - Focus works through a Shortcuts automation and `vunglow://focus/on|off` links (no Full Disk Access);
   - auto brightness uses your wallpaper and light/dark mode (no Screen Recording).
+- **New look:** the glow is drawn by a Metal shader — flowing colors, a crisp edge, and a “press” animation for every event
+  (designed in `notes/DESIGN.md`). Six themes, custom color per event, duration slider, saturation & halo settings.
+- Adapts to any screen size (13" and 15" MacBook Air, MacBook Pro, external displays) automatically.
 - New event: AirPods moved to another device (e.g. iPhone).
 - Low-battery warnings: fire once per threshold until you charge, and are never too dim to notice.
-- Sliders update the glow live while dragging.
-- Idle CPU ~0% (was ~1%), less memory.
+- Sliders preview the glow live while dragging.
+- Idle: 0% CPU/GPU (was ~1%), 67 MB memory (was ~100).
 - English interface (follows the system language; Russian stays).
 - App icon, debug menu (simulate battery, open log), log file in `~/Library/Logs/vunGlow.log`.
 - `vunglow://play/<effect>` links to trigger any glow from Shortcuts.

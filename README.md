@@ -12,18 +12,20 @@ A tiny menu bar app · macOS 13+ · free & open source</p>
 
 ## What it does
 
-vunGlow shows a gentle, Apple‑style glow along the edges of your screen for system events:
+vunGlow shows a living, Apple‑style glow along the edges of your screen. Colors flow like paint in water, and every event “presses” the edge in its own spot — like the volume buttons on an iPhone — then spreads from there:
 
-| Event | Glow |
+| Event | Animation |
 |---|---|
-| Battery 15% / 10% | soft red wave (10% is a bit stronger) |
-| Battery 5% | calm red pulse until you plug in |
-| Charger connected / disconnected | green wave / quiet silver wave |
-| AirPods & Bluetooth headphones | blue wave on connect, grey on disconnect, pale blue when they move to another device |
-| Overheating | warm orange haze, turning blue when the Mac cools down |
-| Focus on / off | indigo glow / warm dawn |
+| AirPods connected | two soft taps at the “ears” (middle of the side edges), then the light spreads around |
+| AirPods disconnected / moved to iPhone | light gathers to the ears / drifts down to the bottom and fades |
+| Charger connected / disconnected | a press at the left edge (where the ports are), color spreads both ways / light pulls back to the port |
+| Battery 15% / 10% / 5% | the whole edge presses once / twice / a calm heartbeat until you plug in |
+| Overheating | a quiet warm haze; a cool blue wash from the top when the Mac cools down |
+| Focus on / off | dusk from the top / morning from the bottom |
 
-The glow flows around the camera notch, never blocks clicks, and doesn't appear in screenshots or screen recordings. If “Reduce motion” is on, the wave stays calm.
+Six themes — Classic, Radiance, Aurora, Sunset, Neon, Pastel — or your own color for any event. Low battery and overheating always stay warm so you never miss them.
+
+The glow wraps around the camera notch, adapts to any Mac screen size automatically, never blocks clicks, and doesn't appear in screenshots or screen recordings. It is drawn by a Metal shader only while an event plays — at rest vunGlow uses 0% CPU and GPU. With “Reduce motion” on, colors stop flowing and only the brightness changes.
 
 **No permissions.** vunGlow doesn't ask for Screen Recording, Bluetooth or Full Disk Access.
 
@@ -67,7 +69,7 @@ The same steps (with copy buttons) are in vunGlow's settings.
 
 ## Settings
 
-Brightness (with auto mode for light/dark backgrounds), thickness, wave, top edge, fade‑in softness, speed, soft pulse, and which events to show. Every slider previews the glow live.
+Theme, brightness (with auto mode for light/dark backgrounds), saturation on dark, thickness, halo, top edge, duration, the “press” effect, a custom color per event, and which events to show. Drag any slider and the glow previews live.
 
 ## Privacy
 
@@ -81,7 +83,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 
 ## Русский
 
-**vunGlow** — маленькое приложение для строки меню: мягкое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
+**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование. Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
 
 ### Установка
 

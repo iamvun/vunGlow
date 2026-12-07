@@ -1,0 +1,111 @@
+// Проверка качества свечения без экрана: рисует кадры событий шейдером в картинки.
+// Сборка и запуск: tools/render_test.sh  → build/render/*.png
+import AppKit
+import SwiftUI
+import Metal
+
+enum RenderTest {
+    static let out = URL(fileURLWithPath: "build/render", isDirectory: true)
+
+    static func run() {
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        if CommandLine.arguments.dropFirst().first == "ui" { renderSettings(); return }
+        guard let r = GlowRenderer() else { print("Metal недоступен"); exit(1) }
+        // экран MacBook Air 13" с вырезом; scale 2 — как на настоящем Retina
+        // по умолчанию — Air 13"; VUNGLOW_SCREEN=15 — Air 15" (1710×1112 pt)
+        let big = ProcessInfo.processInfo.environment["VUNGLOW_SCREEN"] == "15"
+        let notchW: CGFloat = big ? 200 : 186, H: CGFloat = big ? 1112 : 956, W: CGFloat = big ? 1710 : 1470
+        let geo = ScreenGeometry(size: CGSize(width: W, height: H), scale: 2,
+                                 notch: CGRect(x: (W - notchW) / 2, y: 0, width: notchW, height: 32))
+        let engine = Engine(headless: true)
+        let dark: (Double, Double, Double) = (12, 16, 32), light: (Double, Double, Double) = (232, 237, 245)
+        let w = Int(geo.size.width * geo.scale), h = Int(geo.size.height * geo.scale)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: GlowRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        let tex = r.device.makeTexture(descriptor: desc)!
+
+        let args = CommandLine.arguments
+        let theme = args.count > 1 ? Theme(rawValue: args[1]) ?? .radiance : .radiance
+        Settings.shared.theme = theme
+        let frames: [(Effect, Double)] = [
+            (Effects.airpodsOn, 0.1), (Effects.airpodsOn, 0.45), (Effects.airpodsOn, 1.0), (Effects.airpodsOn, 1.6),
+            (Effects.airpodsOn, 2.2), (Effects.charging(fromLow: true), 0.3), (Effects.charging(fromLow: true), 1.0),
+            (Effects.charging(fromLow: true), 2.0), (Effects.battery15, 0.07), (Effects.focusOn, 1.6),
+            (Effects.hot, 1.5), (Effects.airpodsAway, 1.2),
+        ]
+        var tiles: [CGImage] = []
+        for (i, (fx, t)) in frames.enumerated() {
+            guard let u = engine.uniformsAt(fx, t: t, geo: geo) else { continue }
+            let cb = r.queue.makeCommandBuffer()!
+            r.encode(u, into: tex, on: cb)
+            cb.commit(); cb.waitUntilCompleted()
+            let bg = (i == frames.count - 1) ? light : dark
+            let img = composite(tex, w, h, bg)
+            if i == 1 || i == 6 || i == 8 { save(img, "full_\(fx.id)_\(t)\(big ? "_15" : "")") }
+            tiles.append(img)
+            if i == 1 {
+                save(img.cropping(to: CGRect(x: 0, y: 0, width: 360, height: 360))!, "crop_corner")
+                save(img.cropping(to: CGRect(x: w / 2 - 300, y: 0, width: 600, height: 220))!, "crop_notch")
+                save(img.cropping(to: CGRect(x: 0, y: h / 2 - 300, width: 300, height: 600))!, "crop_left_ear")
+            }
+            if i == 6 { save(img.cropping(to: CGRect(x: 0, y: h / 2, width: 300, height: 700))!, "crop_port") }
+        }
+        // общий лист 4×3 (уменьшено в 4 раза)
+        let tw = w / 4, th = h / 4, cols = 4, rows = (tiles.count + cols - 1) / cols
+        let ctx = CGContext(data: nil, width: tw * cols, height: th * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .high
+        for (i, t) in tiles.enumerated() {
+            let x = (i % cols) * tw, y = (rows - 1 - i / cols) * th
+            ctx.draw(t, in: CGRect(x: x, y: y, width: tw, height: th))
+        }
+        save(ctx.makeImage()!, "sheet_\(theme.rawValue)\(big ? "_15" : "")")
+        print("ok → \(out.path)")
+    }
+
+    /// Накладываем свечение (premultiplied) на однотонный фон — как это делает система.
+    static func composite(_ tex: MTLTexture, _ w: Int, _ h: Int, _ bg: (Double, Double, Double)) -> CGImage {
+        // кадр 8 бит BGRA (premultiplied) — ровно то, что получает система; дизеринг уже внутри
+        var src = [UInt8](repeating: 0, count: w * h * 4)
+        src.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        let bgv = [bg.0, bg.1, bg.2]
+        for i in 0..<(w * h) {
+            let a = Double(src[i * 4 + 3]) / 255
+            let rgb = [src[i * 4 + 2], src[i * 4 + 1], src[i * 4]]
+            for c in 0..<3 {
+                let v = Double(rgb[c]) + bgv[c] * (1 - a)
+                px[i * 4 + c] = UInt8(max(0, min(255, v.rounded())))
+            }
+        }
+        let data = Data(px) as CFData
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: CGDataProvider(data: data)!, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+    }
+
+    /// Окно настроек в картинку (без стекла — только раскладка и тексты).
+    static func renderSettings() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        let view = SettingsView(engine: Engine(headless: true)).content.background(Color(white: 0.12))
+        let host = NSHostingView(rootView: view)
+        let size = host.fittingSize
+        host.frame = NSRect(origin: .zero, size: size)
+        let win = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        win.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("settings.png"))
+        print("ok settings \(size)")
+    }
+
+    static func save(_ img: CGImage, _ name: String) {
+        let rep = NSBitmapImageRep(cgImage: img)
+        try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("\(name).png"))
+    }
+}

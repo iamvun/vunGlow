@@ -1,6 +1,9 @@
 // vunGlow — мягкое свечение по краям экрана Mac на системные события.
 // by iamvun · MIT · Сборка: ./build.sh
 //
+// Свечение рисует шейдер Metal — каждый кадр, только пока идёт событие (в простое 0% процессора и видеокарты).
+// Дизайн и хореография событий: notes/DESIGN.md.
+//
 // Работает без системных разрешений:
 //  • батарея и зарядка — IOKit;
 //  • AirPods и наушники — CoreAudio (смена устройства вывода звука);
@@ -11,6 +14,8 @@
 import AppKit
 import SwiftUI
 import Combine
+import Metal
+import QuartzCore
 import IOKit.ps
 import CoreAudio
 import ServiceManagement
@@ -49,26 +54,89 @@ enum Log {
     }
 }
 
-// MARK: - Математика и цвета
+// MARK: - Математика хореографии (как в notes/design-preview.html)
 
-typealias RGB = (r: Double, g: Double, b: Double)
-@inline(__always) func clamp(_ v: Double) -> Double { max(0, min(1, v)) }
-func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
-    let t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t)
+@inline(__always) func clamp01(_ v: Double) -> Double { max(0, min(1, v)) }
+func ss(_ x: Double) -> Double { let t = clamp01(x); return t * t * (3 - 2 * t) }
+func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double { ss((x - a) / (b - a)) }
+/// Плавный переход от 0 к 1 между моментами a и b.
+func seg(_ t: Double, _ a: Double, _ b: Double) -> Double { ss((t - a) / (b - a)) }
+/// Мягкий «удар» с центром c и шириной w.
+func bump(_ t: Double, _ c: Double, _ w: Double) -> Double { let k = (t - c) / w; return exp(-k * k) }
+/// Пружинка «нажатия»: вдав за ~0.05 с, отскок около −0.2 в районе 0.33 с, к 0.8 с всё спокойно.
+func sp(_ x: Double) -> Double { x < 0 ? 0 : (1 - exp(-x / 0.035)) * exp(-x / 0.2) * cos(x * 9.5) }
+/// Кусочно-гладкая кривая по точкам [время, значение].
+func env(_ p: [(Double, Double)], _ t: Double) -> Double {
+    if t <= p[0].0 { return p[0].1 }
+    for i in 1..<p.count where t <= p[i].0 {
+        let (t0, v0) = p[i - 1], (t1, v1) = p[i]
+        return v0 + (v1 - v0) * ss((t - t0) / (t1 - t0))
+    }
+    return p[p.count - 1].1
 }
 
-struct Palette { var a: RGB; var b: RGB }
+// MARK: - Цвета и темы
 
-enum Pal {
-    static let red    = Palette(a: (255, 59, 48),   b: (255, 95, 140))
-    static let green  = Palette(a: (52, 199, 89),   b: (90, 230, 200))
-    static let blue   = Palette(a: (70, 150, 255),  b: (150, 120, 255))
-    static let paleBlue = Palette(a: (150, 190, 240), b: (180, 170, 240))
-    static let grey   = Palette(a: (140, 160, 190), b: (180, 190, 215))
-    static let orange = Palette(a: (255, 149, 0),   b: (255, 96, 60))
-    static let silver = Palette(a: (235, 238, 245), b: (170, 190, 220))
-    static let indigo = Palette(a: (94, 92, 230),   b: (150, 100, 235))
-    static let dawn   = Palette(a: (255, 205, 140), b: (255, 165, 130))
+typealias RGB = (r: Double, g: Double, b: Double)
+typealias Pal4 = [RGB]           // 4 оттенка, текут по контуру
+
+func mixRGB(_ a: RGB, _ b: RGB, _ k: Double) -> RGB { (a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k) }
+/// Блёклая версия (события-выключения): смешать с серым на 55%, затем v·0.85 + 30.
+func greyed(_ c: RGB) -> RGB {
+    let l = c.r * 0.3 + c.g * 0.59 + c.b * 0.11
+    let m = mixRGB(c, (l, l, l), 0.55)
+    return (m.r * 0.85 + 30, m.g * 0.85 + 30, m.b * 0.85 + 30)
+}
+/// Из одного выбранного цвета — 4 оттенка: сам цвет, +30% к белому, сдвиг RGB→BRG на 25%, RGB→GBR на 20%.
+func fromOne(_ c: RGB) -> Pal4 {
+    [c, mixRGB(c, (255, 255, 255), 0.3), mixRGB(c, (c.b, c.r, c.g), 0.25), mixRGB(c, (c.g, c.b, c.r), 0.2)]
+}
+
+enum Classic {
+    static let red: Pal4    = [(255, 45, 45), (255, 90, 130), (255, 110, 60), (255, 60, 95)]
+    static let green: Pal4  = [(40, 210, 95), (80, 235, 200), (60, 220, 140), (150, 240, 120)]
+    static let blue: Pal4   = [(70, 150, 255), (150, 120, 255), (90, 190, 255), (120, 140, 255)]
+    static let grey: Pal4   = [(130, 150, 185), (175, 185, 215), (145, 165, 200), (165, 175, 210)]
+    static let silver: Pal4 = [(230, 235, 245), (165, 185, 220), (205, 215, 235), (185, 195, 225)]
+    static let orange: Pal4 = [(255, 140, 0), (255, 85, 45), (255, 180, 50), (255, 115, 30)]
+    static let indigo: Pal4 = [(85, 80, 235), (145, 90, 240), (100, 115, 245), (125, 80, 220)]
+    static let dawn: Pal4   = [(255, 200, 130), (255, 150, 120), (255, 180, 150), (255, 135, 105)]
+    static let away: Pal4   = [(140, 180, 225), (175, 200, 235), (125, 165, 215), (190, 210, 240)]
+}
+
+enum Theme: String, CaseIterable, Identifiable {
+    case classic, radiance, aurora, sunset, neon, pastel
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .classic: return L("Классика", "Classic")
+        case .radiance: return L("Сияние", "Radiance")
+        case .aurora: return L("Аврора", "Aurora")
+        case .sunset: return L("Закат", "Sunset")
+        case .neon: return L("Неон", "Neon")
+        case .pastel: return L("Пастель", "Pastel")
+        }
+    }
+    /// 4 оттенка темы (для Классики — синий AirPods, им же рисуется кружок темы).
+    var colors: Pal4 {
+        switch self {
+        case .classic: return Classic.blue
+        case .radiance: return [(150, 95, 255), (255, 95, 190), (255, 160, 95), (80, 160, 255)]
+        case .aurora: return [(40, 230, 150), (25, 195, 215), (110, 100, 255), (185, 110, 255)]
+        case .sunset: return [(255, 115, 60), (255, 70, 120), (190, 70, 200), (255, 185, 80)]
+        case .neon: return [(0, 230, 255), (255, 30, 200), (130, 50, 255), (30, 110, 255)]
+        case .pastel: return [(255, 165, 200), (180, 165, 255), (140, 210, 255), (160, 235, 195)]
+        }
+    }
+}
+
+func hexToRGB(_ s: String) -> RGB? {
+    let h = s.hasPrefix("#") ? String(s.dropFirst()) : s
+    guard h.count == 6, let v = Int(h, radix: 16) else { return nil }
+    return (Double((v >> 16) & 255), Double((v >> 8) & 255), Double(v & 255))
+}
+func rgbToHex(_ c: RGB) -> String {
+    String(format: "#%02X%02X%02X", Int(max(0, min(255, c.r)).rounded()), Int(max(0, min(255, c.g)).rounded()), Int(max(0, min(255, c.b)).rounded()))
 }
 
 // MARK: - Настройки (сохраняются между запусками)
@@ -80,22 +148,22 @@ final class Settings: ObservableObject {
     private let d = UserDefaults.standard
 
     static let defaults: [String: Any] = [
-        "brightness": 0.34, "autoBrightness": true, "thickness": 3.0, "wave": 0.17, "topDim": 0.5,
-        "smoothness": 0.4, "speed": 1.0, "pulse": true,
+        "autoBrightness": true, "gain": 0.85, "satDark": 1.2, "thick": 1.0, "bloom": 0.8, "top": 0.55,
+        "durationScale": 1.0, "press": true, "theme": Theme.radiance.rawValue,
         "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true,
         "focusLinked": false,
     ]
-    private static let keys = ["brightness", "autoBrightness", "thickness", "wave", "topDim", "smoothness", "speed", "pulse",
-                               "on.battery", "on.charging", "on.airpods", "on.heat", "on.focus"]
 
-    @Published var brightness: Double     { didSet { d.set(brightness, forKey: "brightness") } }
     @Published var autoBrightness: Bool   { didSet { d.set(autoBrightness, forKey: "autoBrightness") } }
-    @Published var thickness: Double      { didSet { d.set(thickness, forKey: "thickness") } }
-    @Published var wave: Double           { didSet { d.set(wave, forKey: "wave") } }
-    @Published var topDim: Double         { didSet { d.set(topDim, forKey: "topDim") } }
-    @Published var smoothness: Double     { didSet { d.set(smoothness, forKey: "smoothness") } }
-    @Published var speed: Double          { didSet { d.set(speed, forKey: "speed") } }
-    @Published var pulse: Bool            { didSet { d.set(pulse, forKey: "pulse") } }
+    @Published var gain: Double           { didSet { d.set(gain, forKey: "gain") } }            // яркость
+    @Published var satDark: Double        { didSet { d.set(satDark, forKey: "satDark") } }      // насыщенность на тёмном
+    @Published var thick: Double          { didSet { d.set(thick, forKey: "thick") } }          // толщина
+    @Published var bloom: Double          { didSet { d.set(bloom, forKey: "bloom") } }          // ореол
+    @Published var top: Double            { didSet { d.set(top, forKey: "top") } }              // яркость сверху
+    @Published var durationScale: Double  { didSet { d.set(durationScale, forKey: "durationScale") } }
+    @Published var press: Bool            { didSet { d.set(press, forKey: "press") } }          // пружинка «нажатия»
+    @Published var theme: Theme           { didSet { d.set(theme.rawValue, forKey: "theme") } }
+    @Published var custom: [String: String] { didSet { d.set(custom, forKey: "customColors") } }   // группа → #RRGGBB
     @Published var onBattery: Bool        { didSet { d.set(onBattery, forKey: "on.battery") } }
     @Published var onCharging: Bool       { didSet { d.set(onCharging, forKey: "on.charging") } }
     @Published var onAirPods: Bool        { didSet { d.set(onAirPods, forKey: "on.airpods") } }
@@ -108,14 +176,16 @@ final class Settings: ObservableObject {
         let d = UserDefaults.standard      // локальная копия: self ещё не готов
         Settings.migrateFromEdgeGlow(d)
         d.register(defaults: Settings.defaults)
-        brightness = d.double(forKey: "brightness")
         autoBrightness = d.bool(forKey: "autoBrightness")
-        thickness = d.double(forKey: "thickness")
-        wave = d.double(forKey: "wave")
-        topDim = d.double(forKey: "topDim")
-        smoothness = d.double(forKey: "smoothness")
-        speed = d.double(forKey: "speed")
-        pulse = d.bool(forKey: "pulse")
+        gain = d.double(forKey: "gain")
+        satDark = d.double(forKey: "satDark")
+        thick = d.double(forKey: "thick")
+        bloom = d.double(forKey: "bloom")
+        top = d.double(forKey: "top")
+        durationScale = d.double(forKey: "durationScale")
+        press = d.bool(forKey: "press")
+        theme = Theme(rawValue: d.string(forKey: "theme") ?? "") ?? .radiance
+        custom = d.dictionary(forKey: "customColors") as? [String: String] ?? [:]
         onBattery = d.bool(forKey: "on.battery")
         onCharging = d.bool(forKey: "on.charging")
         onAirPods = d.bool(forKey: "on.airpods")
@@ -124,14 +194,16 @@ final class Settings: ObservableObject {
         focusLinked = d.bool(forKey: "focusLinked")
     }
 
-    /// Один раз переносим настройки из старой версии (EdgeGlow, app.edgeglow).
+    /// Один раз переносим из старой версии (EdgeGlow) включённые/выключенные события.
+    /// Параметры свечения не переносим: теперь это другой движок с другими шкалами.
     private static func migrateFromEdgeGlow(_ d: UserDefaults) {
         guard !d.bool(forKey: "migrated.edgeglow") else { return }
         d.set(true, forKey: "migrated.edgeglow")
+        for k in ["brightness", "thickness", "wave", "topDim", "smoothness", "speed", "pulse"] { d.removeObject(forKey: k) }
         guard let old = UserDefaults(suiteName: "app.edgeglow") else { return }
-        var n = 0
-        for k in keys { if let v = old.object(forKey: k) { d.set(v, forKey: k); n += 1 } }
-        if n > 0 { Log.write("Настройки перенесены из EdgeGlow: \(n)") }
+        for k in ["on.battery", "on.charging", "on.airpods", "on.heat", "on.focus"] {
+            if let v = old.object(forKey: k) { d.set(v, forKey: k) }
+        }
     }
 
     func isOn(_ g: EventGroup) -> Bool {
@@ -144,71 +216,213 @@ final class Settings: ObservableObject {
         }
     }
 
-    /// Время мягкого появления, секунды.
-    var fadeIn: Double { 0.12 + smoothness * 0.8 }
+    func customColor(_ g: EventGroup) -> RGB? { custom[g.rawValue].flatMap(hexToRGB) }
 
-    func reset() {
+    func resetLook() {
         let s = Settings.defaults
-        brightness = s["brightness"] as! Double; autoBrightness = s["autoBrightness"] as! Bool
-        thickness = s["thickness"] as! Double; wave = s["wave"] as! Double; topDim = s["topDim"] as! Double
-        smoothness = s["smoothness"] as! Double; speed = s["speed"] as! Double; pulse = s["pulse"] as! Bool
-        onBattery = true; onCharging = true; onAirPods = true; onHeat = true; onFocus = true
+        autoBrightness = s["autoBrightness"] as! Bool
+        gain = s["gain"] as! Double; satDark = s["satDark"] as! Double; thick = s["thick"] as! Double
+        bloom = s["bloom"] as! Double; top = s["top"] as! Double; durationScale = s["durationScale"] as! Double
+        press = s["press"] as! Bool
     }
 }
 
-let cornerPt = 12.0
-let lightBoost = 1.6     // насколько усиливать свечение на светлом фоне (авто-яркость)
-let darkDim = 0.7        // и насколько приглушать на тёмном
-let warningFloor: Float = 0.42   // предупреждения о батарее не бывают тусклее этого — их важно заметить
+// MARK: - Эффекты и их хореография (notes/DESIGN.md §4)
 
-// MARK: - Эффекты
+/// Параметры шейдера в один момент времени. Значения по умолчанию — как в превью.
+struct Shape {
+    var amp = 0.0, thick = 1.0, flow = 1.0, wob = 0.25, shim = 0.2
+    var c1 = -1.0, c2 = -1.0            // точки события на контуре (доля периметра), −1 — нет
+    var gather = 0.0, spread = 1.0      // свет собран у точек ↔ на всём контуре
+    var cf = 2.0, crest = 0.0           // фронт смены цвета и его светящийся край
+    var dent = 0.0, dw = 0.045          // «нажатие» и его ширина
+}
+
+/// Точки на контуре под пропорции экрана: 0 — середина низа, дальше через правый край, верх, левый край.
+struct Points {
+    let bot: Double, rm: Double, top: Double, lm: Double, port: Double
+    init(aspect asp: Double) {
+        let A = asp / 2, B = 0.5, L = 4 * (A + B)
+        bot = 0; rm = (A + B) / L; top = 0.5; lm = (3 * A + 3 * B) / L
+        port = (3 * A + 3 * B + 0.3) / L          // порт зарядки: левый край, на 0.3 высоты ниже середины
+    }
+}
+
+enum Kind { case alarm, on, off, away, calm }
+enum FromColor { case battery, heat, focusOn }
 
 struct Effect {
     var id: String
     var title: String
     var group: EventGroup
-    var amp: Double
-    var duration: Double
-    var pulses = 1                                        // мягкие «вдохи» после появления
-    var loop: (keys: [Double], times: [Double])? = nil    // повторяющийся эффект
-    var pal: Palette
-    var from: Palette? = nil                              // цвет, из которого перетекаем
-    var flow = 1.0                                        // скорость «жидкости» и переливов
+    var kind: Kind
+    var classic: Pal4                    // цвет в теме «Классика»
+    var duration: Double                 // секунды при длительности ×1
+    var loop = false                     // состояние (5%, перегрев), а не разовое событие
+    var from: FromColor? = nil           // из какого цвета перетекает
+    var shape: (Double, Points) -> Shape
 }
 
 enum Effects {
-    static let battery15 = Effect(id: "b15", title: L("Батарея 15%", "Battery 15%"), group: .battery, amp: 0.85, duration: 3, pal: Pal.red)
-    static let battery10 = Effect(id: "b10", title: L("Батарея 10%", "Battery 10%"), group: .battery, amp: 1, duration: 3, pulses: 2, pal: Pal.red)
-    static let battery5 = Effect(id: "b5", title: L("Батарея 5%", "Battery 5%"), group: .battery, amp: 1, duration: 1.9, pulses: 0,
-                                 loop: ([0.35, 1, 0.35, 0.35], [0, 0.29, 0.6, 1]), pal: Pal.red)
-    static func charging(fromLow: Bool) -> Effect {
-        Effect(id: "chg", title: L("Зарядка подключена", "Charging"), group: .charging, amp: 0.9, duration: 3,
-               pal: Pal.green, from: fromLow ? Pal.red : nil)
+    static let airpodsOn = Effect(id: "apOn", title: L("AirPods подключены", "AirPods connected"), group: .airpods, kind: .on,
+                                  classic: Classic.blue, duration: 2.9) { t, P in
+        // Эталон: «тук-тук у ушей», затем свет расплывается на весь контур, цвета замирают, тихо гаснет.
+        let b = bump(t, 0.1, 0.07) + 0.85 * bump(t, 0.44, 0.08)
+        var s = Shape()
+        s.c1 = P.lm; s.c2 = P.rm
+        s.amp = min(1, env([(0, 0), (0.06, 0.55), (1.1, 0.7), (1.7, 0.55), (2.9, 0)], t) + 0.45 * b)
+        s.thick = 1 + 0.35 * b
+        s.flow = 1 - 0.85 * seg(t, 0.8, 1.6)
+        s.gather = 1 - seg(t, 0.9, 1.8)
+        s.spread = 0.03 + 0.25 * seg(t, 0.1, 1.5)
+        s.dent = 0.9 * sp(t - 0.08) + 0.7 * sp(t - 0.42)
+        return s
     }
-    static let unplugged  = Effect(id: "unplug", title: L("Зарядка отключена", "Unplugged"), group: .charging, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.silver)
-    static let airpodsOn  = Effect(id: "apOn", title: L("AirPods подключены", "AirPods connected"), group: .airpods, amp: 0.9, duration: 3, pal: Pal.blue)
-    static let airpodsOff = Effect(id: "apOff", title: L("AirPods отключены", "AirPods disconnected"), group: .airpods, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.grey)
+    static let airpodsOff = Effect(id: "apOff", title: L("AirPods отключены", "AirPods disconnected"), group: .airpods, kind: .off,
+                                   classic: Classic.grey, duration: 2.6) { t, P in
+        var s = Shape()
+        s.c1 = P.lm; s.c2 = P.rm
+        s.amp = env([(0, 0), (0.06, 0.7), (0.4, 0.65), (2.6, 0)], t)
+        s.thick = 1 - 0.3 * seg(t, 0.3, 2.6)
+        s.flow = 0.6
+        s.gather = seg(t, 0.05, 0.5)
+        s.spread = 0.3 - 0.27 * seg(t, 0.2, 2)
+        s.dent = 0.6 * sp(t - 0.04)
+        return s
+    }
     static let airpodsAway = Effect(id: "apAway", title: L("AirPods ушли на другое устройство", "AirPods moved to another device"),
-                                    group: .airpods, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.paleBlue, from: Pal.blue)
-    static let hot = Effect(id: "hot", title: L("Нагрев", "Overheating"), group: .heat, amp: 0.8, duration: 5.2, pulses: 0,
-                            loop: ([0.85, 1, 0.85], [0, 0.5, 1]), pal: Pal.orange, flow: 0.6)
-    static func cool(from heat: Palette) -> Effect {
-        Effect(id: "cool", title: L("Остыл", "Cooled down"), group: .heat, amp: 0.8, duration: 2.8, pulses: 0, pal: Pal.blue, from: heat, flow: 0.9)
+                                    group: .airpods, kind: .away, classic: Classic.away, duration: 2.8) { t, P in
+        var s = Shape()
+        s.c1 = P.bot
+        s.amp = env([(0, 0), (0.06, 0.6), (0.5, 0.6), (2.8, 0)], t)
+        s.thick = 1 - 0.3 * seg(t, 0.3, 2.8)
+        s.flow = 0.7
+        s.gather = seg(t, 0.05, 0.6)
+        s.spread = 0.35 - 0.31 * seg(t, 0.2, 2.2)
+        s.dent = 0.5 * sp(t - 1.9)
+        return s
     }
-    static let focusOn  = Effect(id: "focusOn", title: L("Фокусирование включено", "Focus on"), group: .focus, amp: 0.75, duration: 3.4,
-                                 pal: Pal.indigo, flow: 0.7)
-    static let focusOff = Effect(id: "focusOff", title: L("Фокусирование выключено", "Focus off"), group: .focus, amp: 0.7, duration: 3, pulses: 0,
-                                 pal: Pal.dawn, from: Pal.indigo, flow: 0.8)
+    static func charging(fromLow: Bool) -> Effect {
+        Effect(id: "chg", title: L("Зарядка подключена", "Charging"), group: .charging, kind: .on, classic: Classic.green,
+               duration: 2.8, from: fromLow ? .battery : nil) { t, P in
+            var s = Shape()
+            s.c1 = P.port
+            s.amp = env([(0, 0), (0.06, 0.95), (0.35, 0.8), (1.4, 0.85), (2.8, 0)], t)
+            s.thick = 0.85 + 0.2 * seg(t, 0.1, 1.4)
+            s.flow = 1 - 0.85 * seg(t, 0.6, 1.5)
+            s.gather = 1
+            s.spread = 0.03 + 0.5 * seg(t, 0.05, 1.5)
+            s.cf = seg(t, 0.08, 1.5) * 0.55
+            s.crest = 0.45 * (1 - seg(t, 1.2, 2.2))
+            s.dent = 1.1 * sp(t - 0.02)
+            return s
+        }
+    }
+    static let unplugged = Effect(id: "unplug", title: L("Зарядка отключена", "Unplugged"), group: .charging, kind: .off,
+                                  classic: Classic.silver, duration: 2.6) { t, P in
+        var s = Shape()
+        s.c1 = P.port
+        s.amp = env([(0, 0), (0.06, 0.75), (0.4, 0.7), (2.6, 0)], t)
+        s.thick = 1 - 0.3 * seg(t, 0.3, 2.6)
+        s.flow = 0.6
+        s.gather = seg(t, 0.05, 0.4)
+        s.spread = 0.5 - 0.47 * seg(t, 0.2, 2.2)
+        s.dent = 0.6 * sp(t - 0.02)
+        return s
+    }
+    static let battery15 = Effect(id: "b15", title: L("Батарея 15%", "Battery 15%"), group: .battery, kind: .alarm,
+                                  classic: Classic.red, duration: 2.8) { t, _ in
+        var s = Shape()
+        s.amp = env([(0, 0), (0.06, 1), (0.6, 0.7), (1.1, 1), (2.8, 0)], t)
+        s.thick = 1 + 0.2 * bump(t, 1.1, 0.3)
+        s.flow = 0.2
+        s.dent = 0.55 * sp(t - 0.02) + 0.35 * sp(t - 1)
+        return s
+    }
+    static let battery10 = Effect(id: "b10", title: L("Батарея 10%", "Battery 10%"), group: .battery, kind: .alarm,
+                                  classic: Classic.red, duration: 3.2) { t, _ in
+        var s = Shape()
+        s.amp = env([(0, 0), (0.06, 1), (0.55, 0.65), (0.95, 1), (1.4, 0.65), (1.8, 1), (3.2, 0)], t)
+        s.flow = 0.2
+        s.dent = 0.55 * sp(t - 0.02) + 0.4 * sp(t - 0.88) + 0.4 * sp(t - 1.73)
+        return s
+    }
+    static let battery5 = Effect(id: "b5", title: L("Батарея 5%", "Battery 5%"), group: .battery, kind: .alarm,
+                                 classic: Classic.red, duration: 1.9, loop: true) { t, _ in
+        let b = bump(t, 0.22, 0.09) + 0.7 * bump(t, 0.5, 0.09)
+        var s = Shape()
+        s.amp = 0.2 + 0.7 * b
+        s.flow = 0.15
+        s.dent = 0.5 * sp(t - 0.16) + 0.35 * sp(t - 0.44)
+        return s
+    }
+    static let hot = Effect(id: "hot", title: L("Нагрев", "Overheating"), group: .heat, kind: .alarm,
+                            classic: Classic.orange, duration: 6, loop: true) { t, _ in
+        let w = t / 6 * 2 * Double.pi
+        var s = Shape()
+        s.amp = 0.45 + 0.1 * sin(w)
+        s.thick = 1 + 0.1 * sin(w + 1)
+        s.flow = 0.15; s.wob = 0.4; s.shim = 0.2
+        return s
+    }
+    static let cool = Effect(id: "cool", title: L("Остыл", "Cooled down"), group: .heat, kind: .on, classic: Classic.blue,
+                             duration: 2.6, from: .heat) { t, P in
+        var s = Shape()
+        s.c1 = P.top
+        s.amp = env([(0, 0), (0.06, 0.85), (1.4, 0.7), (2.6, 0)], t)
+        s.thick = 1.05 - 0.25 * seg(t, 0.2, 1.8)
+        s.flow = 0.8 - 0.65 * seg(t, 0.4, 1.4)
+        s.wob = 0.5 - 0.4 * seg(t, 0.2, 1.6)
+        s.cf = seg(t, 0.1, 1.4) * 0.55
+        s.dent = 0.6 * sp(t - 0.03)
+        return s
+    }
+    static let focusOn = Effect(id: "focusOn", title: L("Фокусирование включено", "Focus on"), group: .focus, kind: .calm,
+                                classic: Classic.indigo, duration: 3.6) { t, P in
+        var s = Shape()
+        s.c1 = P.top
+        s.amp = env([(0, 0), (0.1, 0.45), (1.5, 0.7), (2.2, 0.55), (3.6, 0)], t)
+        s.thick = 0.8 + 0.3 * seg(t, 0.2, 2)
+        s.flow = 0.6 - 0.5 * seg(t, 0.3, 1.6)
+        s.gather = 1
+        s.spread = 0.04 + 0.5 * seg(t, 0.1, 1.8)
+        s.dent = 0.5 * sp(t - 0.05)
+        return s
+    }
+    static let focusOff = Effect(id: "focusOff", title: L("Фокусирование выключено", "Focus off"), group: .focus, kind: .off,
+                                 classic: Classic.dawn, duration: 2.8, from: .focusOn) { t, P in
+        var s = Shape()
+        s.c1 = P.bot
+        s.gather = 1
+        s.spread = 0.04 + 0.5 * seg(t, 0.05, 1.5)
+        s.amp = env([(0, 0), (0.08, 0.65), (1.4, 0.65), (2.8, 0)], t)
+        s.flow = 0.6 - 0.5 * seg(t, 0.4, 1.4)
+        s.cf = seg(t, 0.1, 1.5) * 0.55
+        s.dent = 0.5 * sp(t - 0.03)
+        return s
+    }
 
     static let demo: [Effect] = [battery15, battery10, battery5, charging(fromLow: true), unplugged,
-                                 airpodsOn, airpodsOff, airpodsAway, hot, cool(from: Pal.orange), focusOn, focusOff]
+                                 airpodsOn, airpodsOff, airpodsAway, hot, cool, focusOn, focusOff]
 
     static func byID(_ id: String) -> Effect? { demo.first { $0.id.lowercased() == id.lowercased() } }
 
+    /// Что проигрывать по кнопке ▶ в строке события.
     static func preview(_ g: EventGroup) -> Effect {
         switch g {
         case .battery: return battery15
         case .charging: return charging(fromLow: true)
+        case .airpods: return airpodsOn
+        case .heat: return cool
+        case .focus: return focusOn
+        }
+    }
+
+    /// Главное событие группы — его цвет показывается в строке настроек.
+    static func main(_ g: EventGroup) -> Effect {
+        switch g {
+        case .battery: return battery15
+        case .charging: return charging(fromLow: false)
         case .airpods: return airpodsOn
         case .heat: return hot
         case .focus: return focusOn
@@ -216,97 +430,49 @@ enum Effects {
     }
 }
 
-// MARK: - Маски (считаются заранее, 16 бит на канал, с дизерингом)
-
-struct MaskParams: Equatable {
-    var size: CGSize, notch: CGRect?, thickness: Double, wave: Double, topDim: Double, brightness: Double
-}
-
-final class Masks {
-    let W: Int, H: Int
-    private var idx: [Int] = []
-    private var dist: [Double] = [], ang: [Double] = [], wt: [Double] = []
-    private let space = CGColorSpace(name: CGColorSpace.linearGray)!
-    private let topDim: Double, brightness: Double
-
-    init(size: CGSize, notch: CGRect?, cut: Double, topDim: Double, brightness: Double) {
-        W = max(1, Int(size.width.rounded())); H = max(1, Int(size.height.rounded()))
-        self.topDim = topDim; self.brightness = brightness
-        var nx0 = 0.0, nx1 = 0.0, nh = 0.0
-        let hasNotch = notch.map { $0.width > 0 && $0.height > 0 } ?? false
-        if let n = notch, hasNotch { nx0 = Double(n.minX); nx1 = Double(n.maxX); nh = Double(n.height) }
-        let fw = Double(W), fh = Double(H)
-        for y in 0..<H {
-            let Y = Double(y) + 0.5
-            let dy = min(Y, fh - Y)
-            if dy >= cut && !(hasNotch && Y < nh + cut) {
-                for x in 0..<W where Double(x) < cut || Double(x) > fw - cut - 1 {
-                    add(x, y, Y, dy, fw, fh, cut, hasNotch, nx0, nx1, nh)
-                }
-                continue
+/// Цвета события с учётом темы, «тревоги тёплые» и своего цвета (DESIGN.md §3, §7).
+enum Colors {
+    static func of(_ e: Effect) -> Pal4 {
+        let s = Settings.shared
+        if let c = s.customColor(e.group) {
+            let p = fromOne(c)
+            switch e.kind {
+            case .off: return p.map(greyed)
+            case .away: return p.map { mixRGB(greyed($0), (150, 185, 225), 0.65) }
+            default: return e.id == "cool" ? themed(e) : p      // «остыл» — не цвет нагрева
             }
-            for x in 0..<W { add(x, y, Y, dy, fw, fh, cut, hasNotch, nx0, nx1, nh) }
+        }
+        return themed(e)
+    }
+
+    private static func themed(_ e: Effect) -> Pal4 {
+        let theme = Settings.shared.theme
+        if e.kind == .alarm || theme == .classic { return e.classic }
+        let t = theme.colors
+        switch e.kind {
+        case .off: return t.map(greyed)
+        case .away: return t.map { mixRGB(greyed($0), (150, 185, 225), 0.65) }
+        case .calm: return [t[2], t[3], t[0], t[3]]
+        default: return t
         }
     }
 
-    private func add(_ x: Int, _ y: Int, _ Y: Double, _ dy: Double, _ fw: Double, _ fh: Double,
-                     _ cut: Double, _ hasNotch: Bool, _ nx0: Double, _ nx1: Double, _ nh: Double) {
-        let X = Double(x) + 0.5
-        let dx = min(X, fw - X)
-        let R = cornerPt
-        var d = (dx < R && dy < R) ? max(0, R - hypot(R - dx, R - dy)) : min(dx, dy)
-        if hasNotch {
-            if X > nx0 && X < nx1 && Y < nh { d = 0 }      // под вырезом всё равно не видно — без «дыр» рядом
-            let ex = max(nx0 - X, 0, X - nx1), ey = max(Y - nh, 0)
-            d = min(d, hypot(ex, ey))
+    static func from(_ e: Effect) -> Pal4 {
+        switch e.from {
+        case .battery: return of(Effects.battery15)
+        case .heat: return of(Effects.hot)
+        case .focusOn: return of(Effects.focusOn)
+        case nil: return of(e)
         }
-        guard d < cut else { return }
-        idx.append(y * W + x)
-        dist.append(d)
-        ang.append(2 * Double.pi * (atan2((Y - fh / 2) / fh, (X - fw / 2) / fw) / (2 * .pi) + 0.5))
-        let top = hasNotch ? nh : 0
-        wt.append(1 - topDim * (1 - smooth(top + cut * 0.2, top + cut * 1.8, Y)))
     }
 
-    func image(_ f: (Double, Double) -> Double) -> CGImage {
-        var buf = [UInt16](repeating: 0, count: W * H * 2)      // серый + прозрачность: маске цвет не нужен
-        var seed: UInt32 = 0x9E3779B9
-        let dither = 1.5 / 255 / max(0.15, brightness)
-        buf.withUnsafeMutableBufferPointer { b in
-            for i in 0..<idx.count {
-                seed = seed &* 1664525 &+ 1013904223
-                let r1 = Double(seed >> 8) / 16777216.0
-                seed = seed &* 1664525 &+ 1013904223
-                let r2 = Double(seed >> 8) / 16777216.0
-                let a = clamp(f(dist[i], ang[i]) * wt[i])
-                let v = a > 0.0005 ? clamp(a + (r1 + r2 - 1) * dither) : 0
-                let q = UInt16(v * 65535)
-                let j = idx[i] * 2
-                b[j] = q; b[j + 1] = q
-            }
-        }
-        let data = buf.withUnsafeBufferPointer { Data(buffer: $0) }
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
-        return CGImage(width: W, height: H, bitsPerComponent: 16, bitsPerPixel: 32, bytesPerRow: W * 4,
-                       space: space, bitmapInfo: info, provider: CGDataProvider(data: data as CFData)!,
-                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
-    }
-
-    /// Тонкая база и три формы «жидкой» волны.
-    static func build(_ p: MaskParams) -> (thin: CGImage, waves: [CGImage]) {
-        let T = p.thickness * Double(p.size.width) / 320      // 1 единица превью = ширина / 320
-        let cut = T * 5
-        let m = Masks(size: p.size, notch: p.notch, cut: cut, topDim: p.topDim, brightness: p.brightness)
-        let fade = { (d: Double) in 1 - smooth(cut * 0.6, cut, d) }
-        func ring(_ phase: Double) -> CGImage {
-            m.image { d, a in
-                let w = 0.5 * sin(3 * a + 1.1 * phase) + 0.35 * sin(5 * a - 0.8 * phase + 1) + 0.25 * sin(2 * a + 0.45 * phase + 2)
-                let Tk = T * (1 + p.wave * w)
-                return exp(-pow(d / (1.5 * Tk), 1.6)) * fade(d)
-            }
-        }
-        let thin = m.image { d, _ in exp(-pow(d / (0.8 * T), 1.6)) * fade(d) }
-        return (thin, [ring(0), ring(2.4), ring(4.8)])
+    /// Подпись под событием в настройках.
+    static func caption(_ g: EventGroup) -> String {
+        let s = Settings.shared
+        if s.customColor(g) != nil { return L("свой цвет", "custom color") }
+        if g == .battery || g == .heat { return L("тревога · всегда тёплый", "alert · always warm") }
+        if s.theme == .classic { return L("классический", "classic") }
+        return L("из темы «\(s.theme.title)»", "from “\(s.theme.title)”")
     }
 }
 
@@ -391,359 +557,483 @@ final class Backdrop {
     }
 }
 
-// MARK: - Окно и слои (вся анимация играется в Core Animation)
+// MARK: - Шейдер (перенос из notes/design-preview.html, с поправками под настоящий экран)
+//
+// Поправки относительно превью:
+//  • скругление углов — как у экрана Mac (≈12 pt), иначе в углах были бы яркие «пятна»;
+//  • координата вдоль контура плавно сшита на диагоналях углов — без шва на толстом свечении;
+//  • вырез камеры обтекается;
+//  • время перелива — накопленная фаза (CPU), а не «время × скорость»: замедление перелива
+//    в конце события — плавная остановка, без рывка цветов по кругу;
+//  • шум и дизеринг — на целочисленном хеше (sin-хеш на GPU даёт узоры);
+//  • пиксели дальше dmax от края не считаются вовсе.
 
-final class Overlay {
-    private var win: NSWindow!
-    private let outer = CALayer()             // общая яркость
-    private let inner = CALayer()             // огибающая события
-    private let color = CAGradientLayer()     // цвет: два оттенка по кругу
-    private let maskRoot = CALayer()
-    private let thin = CALayer()
-    private let waveGroup = CALayer()
-    private let waves = [CALayer(), CALayer(), CALayer()]
-    private var params: MaskParams?
-    private var bag = Set<AnyCancellable>()
+struct GlowUniforms {
+    var Rx: Float = 1, Ry: Float = 1, ph: Float = 0, seed: Float = 0
+    var amp: Float = 0, thick: Float = 1, wob: Float = 0.25, shim: Float = 0.2
+    var sat: Float = 1.2, bloom: Float = 0.8, c1: Float = -1, c2: Float = -1
+    var gather: Float = 0, spread: Float = 1, cf: Float = 2, crest: Float = 0
+    var dent: Float = 0, dw: Float = 0.045, corner: Float = 0.0125, top: Float = 0.55
+    var dmax: Float = 0.2, nx0: Float = 0, nx1: Float = 0, ny: Float = 9
+    var a: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+    var b: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+}
 
-    // Маски строятся в фоне по очереди: пока строится одна, копим только самую свежую просьбу.
-    private let buildQueue = DispatchQueue(label: "vunglow.masks", qos: .userInitiated)
-    private var building = false
-    private var pending: MaskParams?
+let glowShader = """
+#include <metal_stdlib>
+using namespace metal;
 
-    init() {
-        rebuild()
-        // Во время движения ползунка пересобираем маски примерно 15 раз в секунду (а не только после отпускания).
-        Settings.shared.objectWillChange
-            .throttle(for: .milliseconds(66), scheduler: RunLoop.main, latest: true)
-            .sink { [weak self] _ in DispatchQueue.main.async { self?.rebuild() } }   // async: значение к этому моменту уже записано
-            .store(in: &bag)
+struct U {
+    float Rx, Ry, ph, seed, amp, thick, wob, shim, sat, bloom, c1, c2, gather, spread, cf, crest,
+          dent, dw, corner, top, dmax, nx0, nx1, ny;
+    float4 a[4];
+    float4 b[4];
+};
+struct VO { float4 pos [[position]]; };
+
+vertex VO glowVertex(uint vid [[vertex_id]]) {
+    const float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };
+    VO o; o.pos = float4(p[vid], 0, 1); return o;
+}
+
+static float hashu(uint2 q) {
+    q = q * uint2(1597334673u, 3812015801u);
+    uint n = (q.x ^ q.y) * 1597334673u;
+    n ^= n >> 16; n *= 2246822519u; n ^= n >> 13;
+    return float(n) * (1.0 / 4294967295.0);
+}
+static float vn(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    uint2 k = uint2(int2(i) + 4096);
+    float a = hashu(k), b = hashu(k + uint2(1, 0)), c = hashu(k + uint2(0, 1)), d = hashu(k + uint2(1, 1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+static float fbm(float2 p) {
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 3; i++) { s += a * vn(p); p = p * 2.03 + 17.0; a *= 0.5; }
+    return s / 0.875;
+}
+static float fm(float x, float y) { return x - y * floor(x / y); }
+static float wt(float x, float c) {
+    float d = abs(x - c); d = min(d, 4.0 - d);
+    float w = max(0.0, 1.0 - d); return w * w * (3.0 - 2.0 * w);
+}
+static float3 pal(constant float4 *k, float x) {
+    x = fm(x, 4.0);
+    float w0 = wt(x, 0.0), w1 = wt(x, 1.0), w2 = wt(x, 2.0), w3 = wt(x, 3.0);
+    float3 c = sqrt(k[0].rgb) * w0 + sqrt(k[1].rgb) * w1 + sqrt(k[2].rgb) * w2 + sqrt(k[3].rgb) * w3;
+    c /= max(w0 + w1 + w2 + w3, 1e-3);
+    return c * c;
+}
+static float cyc(float a, float b) { float d = abs(a - b); return min(d, 1.0 - d); }
+
+fragment half4 glowFragment(VO in [[stage_in]], constant U &u [[buffer(0)]]) {
+    float2 R = float2(u.Rx, u.Ry);
+    float2 fc = float2(in.pos.x, R.y - in.pos.y);          // ось y вверх, как в превью
+    float2 uv = fc / R;
+    float asp = R.x / R.y;
+    float2 p = (uv - 0.5) * float2(asp, 1.0);
+    float A = asp * 0.5, B = 0.5, L = 4.0 * (A + B);
+
+    // расстояние от края: скруглённый прямоугольник экрана + вырез камеры
+    float r = u.corner;
+    float2 q = abs(p) - float2(A - r, B - r);
+    float d = max(-(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r), 0.0);
+    if (u.ny < B) {
+        float ex = max(max(u.nx0 - p.x, 0.0), p.x - u.nx1);
+        float ey = max(u.ny - p.y, 0.0);
+        d = min(d, length(float2(ex, ey)));
     }
+    if (d > u.dmax) return half4(0.0);
+    if (u.ny < B && p.y > u.ny && p.x > u.nx0 && p.x < u.nx1) return half4(0.0);   // под вырезом пикселей нет
 
-    private func all() -> [CALayer] { [outer, inner, color, maskRoot, thin, waveGroup] + waves }
+    // координата вдоль контура (0 — середина низа → правый край → верх → левый край), сшитая на диагоналях углов
+    float ux = p.x > 0.0 ? A + (p.y + B) : 3.0 * A + 2.0 * B + (B - p.y);
+    float uy = p.y < 0.0 ? (p.x >= 0.0 ? p.x : L + p.x) : A + 2.0 * B + (A - p.x);
+    float side = (A - abs(p.x)) - (B - abs(p.y));
+    float s = mix(ux, uy, smoothstep(-0.025, 0.025, side)) / L;
 
-    func rebuild() {
-        guard let screen = NSScreen.screens.first else { return }   // основной экран (с меню)
-        let frame = screen.frame
-        if win == nil {
-            win = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-            win.isOpaque = false
-            win.backgroundColor = .clear
-            win.hasShadow = false
-            win.ignoresMouseEvents = true
-            win.level = .screenSaver
-            win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-            win.sharingType = .none
-            win.isReleasedWhenClosed = false
-            win.animationBehavior = .none
-            win.depthLimit = .sixtyfourBitRGB
-            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.win.orderFrontRegardless()
-            }
-            let v = NSView(frame: NSRect(origin: .zero, size: frame.size))
-            v.autoresizingMask = [.width, .height]
-            v.wantsLayer = true
-            v.layer?.addSublayer(outer)
-            outer.addSublayer(inner)
-            inner.addSublayer(color)
-            color.type = .conic
-            color.startPoint = CGPoint(x: 0.5, y: 0.5)
-            color.endPoint = CGPoint(x: 0.5, y: 0)
-            color.mask = maskRoot
-            maskRoot.addSublayer(thin)
-            maskRoot.addSublayer(waveGroup)
-            waves.forEach { waveGroup.addSublayer($0) }
-            for l in all() {
-                l.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "opacity": NSNull(), "colors": NSNull()]
-                l.contentsGravity = .resize
-                l.magnificationFilter = .linear
-            }
-            inner.opacity = 0
-            win.contentView = v
-            win.orderFrontRegardless()
+    float2 cp = float2(cos(6.2831853 * s), sin(6.2831853 * s));
+    float n1 = fbm(cp * 1.3 + float2(u.ph * 0.07, -u.ph * 0.05));
+    float n2 = fbm(cp * 2.4 - float2(u.ph * 0.12, u.ph * 0.10) + 5.0);
+    float dd = 1.0;
+    if (u.c1 >= 0.0) dd = cyc(s, u.c1);
+    if (u.c2 >= 0.0) dd = min(dd, cyc(s, u.c2));
+    float G = u.c1 < 0.0 ? 1.0 : exp(-pow(dd / u.dw, 2.0));
+    float W = 0.012 * u.thick * (1.0 + u.dent * G) * (1.0 + u.wob * (n1 - 0.5) * 1.4);
+    W = max(W, 1e-4);
+    float core = exp(-pow(d / W, 1.8));
+    float glow = 0.3 * exp(-d / (W * 2.2 * u.bloom));
+    float I = (core + glow) * (1.0 + u.shim * (n2 - 0.5)) * (1.0 + 0.35 * max(u.dent, 0.0) * G);
+    I *= mix(1.0, u.top, smoothstep(0.05, 0.45, p.y));
+    float lit = mix(1.0, max(exp(-pow(dd / max(u.spread, 0.004), 2.0)), 0.04), u.gather);
+    lit += u.crest * exp(-pow((dd - u.cf) / 0.02, 2.0));
+    I *= lit * u.amp;
+    I *= 1.0 - smoothstep(u.dmax * 0.6, u.dmax, d);            // к границе расчёта свет сходит в ноль плавно, без кромки
+
+    float x = s * 4.0 + (n1 - 0.5) * 1.6 + u.ph * 0.045;
+    float3 ca = pal(u.a, x), cb = pal(u.b, x);
+    float k = 1.0 - smoothstep(u.cf - 0.05, u.cf + 0.05, dd);
+    float3 col = mix(ca, cb, k);
+    float l = dot(col, float3(0.299, 0.587, 0.114));
+    col = clamp(l + (col - l) * u.sat, 0.0, 1.0);
+    col *= mix(1.0, 0.9, core);                              // ядро не белеет
+    // треугольный дизеринг ±1.5/255 (как у прежних масок) — без ступенек в мягком хвосте ореола на тёмном
+    uint2 sd = uint2(in.pos.xy) + uint2(uint(u.seed) * 7919u, uint(u.seed) * 104729u);
+    float tri = hashu(sd) + hashu(sd + uint2(1913u, 7333u)) - 1.0;
+    float a0 = clamp(I, 0.0, 1.0);
+    float al = a0 > 0.0008 ? clamp(a0 + tri * 1.5 / 255.0, 0.0, 1.0) : 0.0;
+    return half4(half3(col * al), half(al));
+}
+"""
+
+/// Рисует один кадр свечения в текстуру (экранную или для проверки).
+final class GlowRenderer {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let pipeline: MTLRenderPipelineState
+    // 8 бит + дизеринг в шейдере: ступенек нет, а кадры вдвое легче, чем в 16-битном формате
+    static let pixelFormat = MTLPixelFormat.bgra8Unorm
+
+    init?() {
+        guard let dev = MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue() else { return nil }
+        do {
+            let lib = try dev.makeLibrary(source: glowShader, options: nil)
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: "glowVertex")
+            d.fragmentFunction = lib.makeFunction(name: "glowFragment")
+            d.colorAttachments[0].pixelFormat = GlowRenderer.pixelFormat
+            pipeline = try dev.makeRenderPipelineState(descriptor: d)
+        } catch {
+            Log.write("Шейдер не собрался: \(error)")
+            return nil
         }
-        if win.frame != frame { win.setFrame(frame, display: false) }
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        for l in all() where l.frame.size != frame.size { l.frame = CGRect(origin: .zero, size: frame.size) }
-        CATransaction.commit()
+        device = dev; queue = q
+    }
 
-        var notch: CGRect? = nil
-        if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
-            notch = CGRect(x: l.maxX - frame.minX, y: 0, width: r.minX - l.maxX, height: screen.safeAreaInsets.top)
+    func encode(_ u: GlowUniforms?, into texture: MTLTexture, on cb: MTLCommandBuffer) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        if var u {
+            enc.setRenderPipelineState(pipeline)
+            enc.setFragmentBytes(&u, length: MemoryLayout<GlowUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
-        let s = Settings.shared
-        // яркость влияет только на силу дизеринга — округляем, чтобы ползунок яркости не пересобирал маски на каждый шаг
-        let p = MaskParams(size: frame.size, notch: notch, thickness: s.thickness, wave: s.wave, topDim: s.topDim,
-                           brightness: (s.brightness * 10).rounded() / 10)
-        guard p != params else { return }
-        params = p
-        schedule(p)
-    }
-
-    private func schedule(_ p: MaskParams) {
-        if building { pending = p; return }
-        building = true
-        buildQueue.async { [weak self] in
-            let t0 = CACurrentMediaTime()
-            let m = Masks.build(p)
-            let ms = Int((CACurrentMediaTime() - t0) * 1000)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                CATransaction.begin(); CATransaction.setDisableActions(true)
-                self.thin.contents = m.thin
-                for (l, img) in zip(self.waves, m.waves) { l.contents = img }
-                CATransaction.commit()
-                self.building = false
-                if ms > 150 { Log.write("Маски собирались долго: \(ms) мс") }
-                if let next = self.pending { self.pending = nil; self.schedule(next) }
-            }
-        }
-    }
-
-    private func cg(_ c: RGB) -> CGColor { CGColor(srgbRed: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1) }
-    private var deepen = 0.0
-    private func colors(_ p: Palette, swap: Bool = false) -> [CGColor] {
-        let k = 1 - 0.35 * deepen          // на светлом фоне цвет плотнее и глубже
-        let pa: RGB = (p.a.r * k, p.a.g * k, p.a.b * k), pb: RGB = (p.b.r * k, p.b.g * k, p.b.b * k)
-        let a = cg(swap ? pb : pa), b = cg(swap ? pa : pb)
-        return [a, b, a, b, a]
-    }
-
-    /// Огибающая: мягкое появление, лёгкие «вдохи», плавное исчезновение.
-    private func envelope(_ fx: Effect, duration D: Double) -> (keys: [Double], times: [Double]) {
-        let s = Settings.shared
-        let tIn = min(0.4, s.fadeIn / D)
-        var k = [0.0, 1.0], t = [0.0, tIn]
-        let pulses = s.pulse ? fx.pulses : 0
-        let end = 0.62
-        if pulses > 0 {
-            let span = (end - tIn) / Double(pulses)
-            for i in 0..<pulses {
-                let b = tIn + span * Double(i)
-                k += [0.78, 1]; t += [b + span * 0.5, b + span]
-            }
-        } else { k.append(1); t.append(max(tIn + 0.05, end - 0.1)) }
-        k.append(0); t.append(1)
-        return (k, t)
-    }
-
-    func run(_ fx: Effect, reduceMotion: Bool, light rawLight: Double) {
-        let s = Settings.shared
-        let light = s.autoBrightness ? rawLight : 0
-        let now = CACurrentMediaTime()
-        let speed = max(0.25, s.speed)
-        let D = fx.duration / speed
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        all().forEach { $0.removeAllAnimations() }
-        deepen = light
-        let amp = amplitude(fx, light: rawLight)
-        outer.opacity = amp
-        inner.opacity = 0
-        color.colors = colors(fx.pal)
-
-        let env = CAKeyframeAnimation(keyPath: "opacity")
-        let soft = CAMediaTimingFunction(name: .easeInEaseOut)
-        if let loop = fx.loop {
-            env.values = loop.keys
-            env.keyTimes = loop.times.map { NSNumber(value: $0) }
-            env.timingFunctions = Array(repeating: soft, count: loop.keys.count - 1)
-            env.duration = D
-            env.repeatCount = .infinity
-            let fadeIn = CABasicAnimation(keyPath: "opacity")
-            fadeIn.fromValue = 0; fadeIn.toValue = amp; fadeIn.duration = s.fadeIn + 0.2
-            fadeIn.timingFunction = soft
-            outer.add(fadeIn, forKey: "fadeIn")
-        } else {
-            let e = envelope(fx, duration: D)
-            env.values = e.keys
-            env.keyTimes = e.times.map { NSNumber(value: $0) }
-            // первый отрезок: виден с первого кадра, но плавный; плавность задаёт его длину
-            let quick = CAMediaTimingFunction(controlPoints: 0.2, 0.55, 0.3, 1)
-            env.timingFunctions = (1..<e.keys.count).map { $0 == 1 ? quick : soft }
-            env.duration = D
-            env.fillMode = .forwards; env.isRemovedOnCompletion = false
-        }
-        inner.add(env, forKey: "env")
-
-        waveGroup.opacity = 1
-        if fx.loop == nil {
-            let grow = CAKeyframeAnimation(keyPath: "opacity")
-            let tIn = min(0.45, s.fadeIn * 1.3 / D)
-            grow.values = [0, 1, 1, 0.5]
-            grow.keyTimes = [0, NSNumber(value: tIn), 0.6, 1]
-            grow.timingFunctions = [CAMediaTimingFunction(controlPoints: 0.25, 0.5, 0.35, 1), CAMediaTimingFunction(name: .linear), soft]
-            grow.duration = D
-            grow.fillMode = .forwards; grow.isRemovedOnCompletion = false
-            waveGroup.add(grow, forKey: "grow")
-        }
-
-        if reduceMotion {
-            waves[0].opacity = 1; waves[1].opacity = 0; waves[2].opacity = 0
-        } else {
-            let period = 4.5 / (fx.flow * speed)
-            for (k, l) in waves.enumerated() {
-                l.opacity = 0
-                let a = CAKeyframeAnimation(keyPath: "opacity")
-                a.values = [0, 1, 0]
-                a.keyTimes = [0, 0.5, 1]
-                a.timingFunctions = [soft, soft]
-                a.duration = period
-                a.repeatCount = .infinity
-                a.beginTime = now
-                a.timeOffset = Double(k) * period / 3
-                l.add(a, forKey: "liquid")
-            }
-        }
-
-        var shimmerStart = now
-        if let from = fx.from {
-            let t = CABasicAnimation(keyPath: "colors")
-            t.fromValue = colors(from); t.toValue = colors(fx.pal)
-            t.duration = 0.9 / speed
-            t.timingFunction = soft
-            color.add(t, forKey: "transition")
-            shimmerStart = now + t.duration
-        }
-        let sh = CABasicAnimation(keyPath: "colors")
-        sh.fromValue = colors(fx.pal); sh.toValue = colors(fx.pal, swap: true)
-        sh.duration = 3.5 / (fx.flow * speed)
-        sh.autoreverses = true
-        sh.repeatCount = .infinity
-        sh.beginTime = shimmerStart
-        sh.timingFunction = soft
-        color.add(sh, forKey: "shimmer")
-        CATransaction.commit()
-    }
-
-    func amplitude(_ fx: Effect, light rawLight: Double) -> Float {
-        let s = Settings.shared
-        let light = s.autoBrightness ? rawLight : 0
-        let factor = s.autoBrightness ? (darkDim + (1 + lightBoost - darkDim) * light) : 1
-        var a = Float(min(1, s.brightness * fx.amp * factor))
-        if fx.group == .battery && fx.id != "preview" { a = max(a, warningFloor) }   // низкий заряд должно быть видно
-        return a
-    }
-
-    /// Живое обновление яркости и цвета без перезапуска анимации (для предпросмотра).
-    func update(_ fx: Effect, light rawLight: Double) {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        outer.removeAnimation(forKey: "fadeIn")
-        outer.opacity = amplitude(fx, light: rawLight)
-        deepen = Settings.shared.autoBrightness ? rawLight : 0
-        color.colors = colors(fx.pal)
-        CATransaction.commit()
-    }
-
-    func fadeOut(_ seconds: Double) {
-        let cur = outer.presentation()?.opacity ?? outer.opacity
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        outer.removeAnimation(forKey: "fadeIn")
-        let f = CABasicAnimation(keyPath: "opacity")
-        f.fromValue = cur; f.toValue = 0; f.duration = seconds
-        f.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        outer.opacity = 0
-        outer.add(f, forKey: "fadeOut")
-        CATransaction.commit()
-    }
-
-    func stop() {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        all().forEach { $0.removeAllAnimations() }
-        inner.opacity = 0
-        CATransaction.commit()
+        enc.endEncoding()
     }
 }
 
-// MARK: - Проигрыватель
+/// Геометрия экрана для шейдера.
+struct ScreenGeometry {
+    var size: CGSize                // в точках
+    var scale: CGFloat
+    var notch: CGRect?              // в точках, от левого верхнего угла
+
+    static func main() -> ScreenGeometry? {
+        guard let screen = NSScreen.screens.first else { return nil }
+        let f = screen.frame
+        var notch: CGRect? = nil
+        if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea, r.minX > l.maxX {
+            notch = CGRect(x: l.maxX - f.minX, y: 0, width: r.minX - l.maxX, height: screen.safeAreaInsets.top)
+        }
+        return ScreenGeometry(size: f.size, scale: screen.backingScaleFactor, notch: notch)
+    }
+
+    var aspect: Double { Double(size.width / max(1, size.height)) }
+
+    func apply(to u: inout GlowUniforms) {
+        u.Rx = Float(size.width * scale); u.Ry = Float(size.height * scale)
+        let H = Double(max(1, size.height))
+        u.corner = Float(12.0 / H)                              // скругление экрана Mac ≈ 12 pt
+        if let n = notch, n.width > 0, n.height > 0 {
+            let W = Double(size.width), asp = aspect
+            u.nx0 = Float((Double(n.minX) / W - 0.5) * asp)
+            u.nx1 = Float((Double(n.maxX) / W - 0.5) * asp)
+            u.ny = Float(0.5 - Double(n.height) / H)
+        } else { u.ny = 9 }
+    }
+}
+
+// MARK: - Проигрыватель: какое событие сейчас на экране и его параметры на этот кадр
 
 final class Engine {
-    let overlay = Overlay()
     let backdrop = Backdrop()
-    private var token = 0
-    private var busy = false
-    private var persistent: Effect?
-    var persistentID: String? { persistent?.id }
+    private(set) var overlay: Overlay!
 
-    private var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private struct Run { var fx: Effect; var start: Double }
+    private var oneOff: Run?                    // разовое событие (или показ из меню)
+    private var persistent: Run?                // состояние: батарея 5%, перегрев
+    private var persistentFadeStart: Double?
+    private var looping = false                 // крутим эталон по кругу, пока тянут ползунок
+    private var phase = Double.random(in: 0..<100)   // накопленный перелив цвета
+    private var lastTick: Double?
+    private var frame: UInt32 = 0
 
-    /// Разовое событие. force — показать даже если группа выключена (превью).
-    func play(_ fx: Effect, force: Bool = false, seconds: Double = 5) {
+    static let response = 0.15                  // отклик не растягивается ползунком «Длительность»
+
+    init(headless: Bool = false) { if !headless { overlay = Overlay(engine: self) } }
+
+    /// Для проверки кадров (tools/render_test.swift): параметры события в момент t.
+    func uniformsAt(_ fx: Effect, t: Double, geo: ScreenGeometry) -> GlowUniforms? {
+        let now = 1000.0
+        oneOff = Run(fx: fx, start: now - t); lastTick = nil
+        return uniforms(now: now, geo: geo)
+    }
+
+    var persistentID: String? { persistent?.fx.id }
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    // Время события с учётом ползунка «Длительность» (отклик всегда мгновенный).
+    private var k: Double { max(0.5, Settings.shared.durationScale) }
+    private func local(_ t: Double) -> Double { t < Engine.response ? t : Engine.response + (t - Engine.response) / k }
+    private func length(_ fx: Effect) -> Double { Engine.response + (fx.duration - Engine.response) * k }
+    /// Сколько длится показ состояния из меню/по ссылке.
+    private func demoLength(_ fx: Effect) -> Double { min(max(3 * length(fx), 5), 8) }
+
+    /// Разовое событие. force — показать даже если группа выключена (превью, меню).
+    func play(_ fx: Effect, force: Bool = false) {
         guard force || Settings.shared.isOn(fx.group) else { return }
-        previewing = false
-        token += 1
-        let t = token
-        busy = true
         backdrop.refresh()
-        overlay.run(fx, reduceMotion: reduce, light: backdrop.light)
-        let length = fx.loop != nil ? seconds : fx.duration / max(0.25, Settings.shared.speed)
-        DispatchQueue.main.asyncAfter(deadline: .now() + length) { [weak self] in
-            guard let self, self.token == t else { return }
-            if fx.loop != nil {
-                self.overlay.fadeOut(0.6)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    guard let self, self.token == t else { return }
-                    self.busy = false; self.idle()
-                }
-            } else {
-                self.busy = false; self.idle()
-            }
-        }
+        oneOff = Run(fx: fx, start: CACurrentMediaTime())
+        overlay?.wake()
     }
 
     func setPersistent(_ fx: Effect?) {
-        if fx?.id == persistent?.id { return }
-        let had = persistent != nil
-        persistent = fx
-        guard !busy else { return }
-        if fx == nil && had {
-            token += 1
-            let t = token
-            overlay.fadeOut(0.6)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self, self.token == t else { return }
-                self.overlay.stop()
-            }
-        } else if fx != nil { idle() }
-    }
-
-    // MARK: Предпросмотр в настройках
-    static let steady = Effect(id: "preview", title: "Preview", group: .airpods, amp: 0.9, duration: 4, pulses: 0,
-                               loop: ([1, 1], [0, 1]), pal: Pal.blue, flow: 0.8)
-    private var previewing = false
-
-    /// Ровное свечение, пока двигаешь ползунок.
-    func beginPreview() {
-        token += 1
-        busy = true
-        if !previewing {
-            previewing = true
-            overlay.run(Engine.steady, reduceMotion: reduce, light: backdrop.light)
+        if fx?.id == persistent?.fx.id { return }
+        if let fx {
+            persistent = Run(fx: fx, start: CACurrentMediaTime())
+            persistentFadeStart = nil
+            overlay?.wake()
+        } else if persistent != nil {
+            if oneOff == nil { persistentFadeStart = CACurrentMediaTime(); overlay?.wake() }   // тихо гаснет за 1 с
+            else { persistent = nil }
         }
     }
 
-    func updatePreview() {
-        guard previewing else { return }
-        overlay.update(Engine.steady, light: backdrop.light)
+    // MARK: Предпросмотр в настройках: пока тянешь ползунок — эталон крутится по кругу с новыми значениями
+    func beginLoop() {
+        looping = true
+        if oneOff == nil { play(Effects.airpodsOn, force: true) }
     }
+    func endLoop() { looping = false }
 
-    /// Отпустил ползунок — чуть держим и плавно гасим.
-    func endPreview() {
-        token += 1
-        let t = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self, self.token == t else { return }
-            self.overlay.fadeOut(0.6)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self, self.token == t else { return }
-                self.previewing = false
-                self.busy = false; self.idle()
+    /// Параметры на текущий кадр; nil — показывать нечего (окно очищается, отрисовка останавливается).
+    func uniforms(now: Double, geo: ScreenGeometry) -> GlowUniforms? {
+        let dt = lastTick.map { min(0.1, max(0, now - $0)) } ?? 0
+        lastTick = now
+
+        // разовое событие
+        if var run = oneOff {
+            let t = now - run.start
+            let total = run.fx.loop ? demoLength(run.fx) : length(run.fx)
+            if t > total {
+                if looping && !run.fx.loop {
+                    run.start = now; oneOff = run
+                } else {
+                    oneOff = nil
+                    if persistent != nil { persistent?.start = now; persistentFadeStart = nil }   // состояние возвращается мягко
+                }
             }
         }
+
+        var fade = 1.0
+        let run: Run
+        let tl: Double
+        if let r = oneOff {
+            run = r
+            let t = now - r.start
+            if r.fx.loop {
+                let D = length(r.fx)
+                tl = local(t.truncatingRemainder(dividingBy: D))
+                let total = demoLength(r.fx)
+                fade = ss(t / 0.25) * (1 - seg(t, total - 1, total))
+            } else {
+                tl = local(t)
+            }
+        } else if let r = persistent {
+            run = r
+            let t = now - r.start
+            tl = local(t.truncatingRemainder(dividingBy: length(r.fx)))
+            fade = ss(t / 0.25)
+            if let f = persistentFadeStart {
+                let ft = now - f
+                if ft > 1 { persistent = nil; persistentFadeStart = nil; return nil }
+                fade *= 1 - seg(ft, 0, 1)
+            }
+        } else {
+            lastTick = nil
+            if phase > 2000 { phase = Double.random(in: 0..<100) }   // сбрасываем, только когда на экране ничего нет — без скачка
+            return nil
+        }
+
+        let s = Settings.shared
+        var sh = run.fx.shape(tl, Points(aspect: geo.aspect))
+        let rawAmp = sh.amp * fade
+        if !s.press { sh.dent = 0 }
+        if reduceMotion {
+            sh.flow = 0; sh.dent = 0; sh.gather = 0; sh.crest = 0
+            if sh.cf < 2 { sh.cf = sh.cf / 0.55 * 1.2 }          // смена цвета — общим перетеканием, без фронта
+        }
+        phase += sh.flow * dt
+
+        let light = s.autoBrightness ? backdrop.light : 0
+        var amp = min(1.2, rawAmp * s.gain * (1 + 0.25 * light))
+        if run.fx.group == .battery { amp = max(amp, rawAmp * 0.75) }      // предупреждение должно быть видно
+        let thick = sh.thick * s.thick
+        let bloom = max(0.3, s.bloom)
+
+        var u = GlowUniforms()
+        geo.apply(to: &u)
+        frame &+= 1
+        u.ph = Float(phase); u.seed = Float(frame % 4096)
+        u.amp = Float(amp); u.thick = Float(thick); u.wob = Float(sh.wob); u.shim = Float(sh.shim)
+        u.sat = Float(s.autoBrightness ? s.satDark + (1.05 - s.satDark) * light : s.satDark)
+        u.bloom = Float(bloom)
+        u.c1 = Float(sh.c1); u.c2 = Float(sh.c2)
+        u.gather = Float(sh.gather); u.spread = Float(sh.spread)
+        u.cf = Float(sh.cf); u.crest = Float(sh.crest)
+        u.dent = Float(sh.dent); u.dw = Float(sh.dw)
+        u.top = Float(s.top)
+        // дальше этого расстояния от края свет < 1/1000 — такие пиксели шейдер пропускает
+        let W = 0.012 * thick * (1 + max(sh.dent, 0)) * (1 + sh.wob * 0.7)
+        u.dmax = Float(max(4 * W, 14 * W * bloom) + 0.004)
+
+        let to = Colors.of(run.fx)
+        let from = run.fx.from == nil ? to : Colors.from(run.fx)
+        func v(_ c: RGB) -> SIMD4<Float> { SIMD4(Float(c.r / 255), Float(c.g / 255), Float(c.b / 255), 1) }
+        u.a = (v(from[0]), v(from[1]), v(from[2]), v(from[3]))
+        u.b = (v(to[0]), v(to[1]), v(to[2]), v(to[3]))
+        return u
     }
 
-    func flashPreview() { beginPreview(); updatePreview(); endPreview() }
+    /// Только состояние (без разового события) — можно рисовать реже, 30 кадров/с.
+    var onlyPersistent: Bool { oneOff == nil && persistent != nil }
+}
 
-    private func idle() {
-        if let p = persistent { overlay.run(p, reduceMotion: reduce, light: backdrop.light) } else { overlay.stop() }
+// MARK: - Окно поверх всего и отрисовка по кадрам
+
+final class GlowView: NSView {
+    override func makeBackingLayer() -> CALayer { CAMetalLayer() }
+    override var isFlipped: Bool { true }
+}
+
+final class Overlay: NSObject {
+    private weak var engine: Engine?
+    private var win: NSWindow!
+    private var metal: CAMetalLayer!
+    private let renderer = GlowRenderer()
+    private var geo = ScreenGeometry.main() ?? ScreenGeometry(size: CGSize(width: 1440, height: 900), scale: 2, notch: nil)
+    private var link: AnyObject?                // CADisplayLink (macOS 14+) или Timer
+    private var drewEmpty = true
+
+    init(engine: Engine) {
+        self.engine = engine
+        super.init()
+        if renderer == nil { Log.write("Metal недоступен — свечение не будет показано") }
+        setupWindow()
+    }
+
+    private func setupWindow() {
+        let frame = NSScreen.screens.first?.frame ?? NSRect(origin: .zero, size: geo.size)
+        win = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.ignoresMouseEvents = true
+        win.level = .screenSaver
+        win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        win.sharingType = .none                       // не попадает в скриншоты и запись экрана
+        win.isReleasedWhenClosed = false
+        win.animationBehavior = .none
+        win.canHide = false                           // не прятать свечение вместе с приложением (после ссылок из «Команд»)
+        let v = GlowView(frame: NSRect(origin: .zero, size: frame.size))
+        v.wantsLayer = true
+        v.autoresizingMask = [.width, .height]
+        win.contentView = v
+        metal = v.layer as? CAMetalLayer
+        metal.device = renderer?.device
+        metal.pixelFormat = GlowRenderer.pixelFormat
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.isOpaque = false
+        metal.framebufferOnly = true
+        metal.maximumDrawableCount = 2
+        metal.backgroundColor = .clear
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.win.orderFrontRegardless()
+        }
+        screenChanged()
+        win.orderFrontRegardless()
+    }
+
+    func screenChanged() {
+        guard let g = ScreenGeometry.main(), let screen = NSScreen.screens.first else { return }
+        geo = g
+        if win.frame != screen.frame { win.setFrame(screen.frame, display: false) }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        metal.contentsScale = g.scale
+        metal.drawableSize = link == nil ? CGSize(width: 8, height: 8) : fullSize
+        CATransaction.commit()
+    }
+
+    private var fullSize: CGSize { CGSize(width: geo.size.width * geo.scale, height: geo.size.height * geo.scale) }
+    private var frames = 0, wokeAt = 0.0
+
+    /// Запустить отрисовку по кадрам (если ещё не идёт).
+    func wake() {
+        guard renderer != nil else { return }
+        if link == nil {
+            metal.drawableSize = fullSize             // в простое кадры крошечные — память не держим
+            frames = 0; wokeAt = CACurrentMediaTime()
+            win.orderFrontRegardless()
+            if #available(macOS 14.0, *), let view = win.contentView {
+                let l = view.displayLink(target: self, selector: #selector(step))
+                l.add(to: .main, forMode: .common)
+                link = l
+            } else {
+                let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+                RunLoop.main.add(t, forMode: .common)
+                link = t
+            }
+        }
+        updateRate()
+    }
+
+    private var lastOnlyPersistent: Bool?
+    private func updateRate() {
+        guard #available(macOS 14.0, *), let l = link as? CADisplayLink else { return }
+        let slow = engine?.onlyPersistent ?? false
+        guard slow != lastOnlyPersistent else { return }
+        lastOnlyPersistent = slow
+        l.preferredFrameRateRange = slow ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+                                         : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
+
+    private func sleep() {
+        if #available(macOS 14.0, *), let l = link as? CADisplayLink { l.invalidate() }
+        (link as? Timer)?.invalidate()
+        link = nil
+        lastOnlyPersistent = nil
+        let sec = CACurrentMediaTime() - wokeAt
+        if sec > 0.5 { Log.write(String(format: "Свечение: %d кадров за %.1f с (%.0f к/с)", frames, sec, Double(frames) / sec)) }
+        metal.drawableSize = CGSize(width: 8, height: 8)
+    }
+
+    @objc private func step() {
+        guard let renderer, let engine else { return }
+        let u = engine.uniforms(now: CACurrentMediaTime(), geo: geo)
+        if u == nil && drewEmpty { sleep(); return }
+        guard let drawable = metal.nextDrawable(), let cb = renderer.queue.makeCommandBuffer() else { return }
+        renderer.encode(u, into: drawable.texture, on: cb)
+        cb.present(drawable)
+        cb.commit()
+        drewEmpty = (u == nil)
+        frames += 1
+        if u != nil { updateRate() }
     }
 }
 
@@ -979,6 +1269,21 @@ struct WindowGlass: NSViewRepresentable {
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
+func swiftUIColor(_ c: RGB) -> Color { Color(.sRGB, red: c.r / 255, green: c.g / 255, blue: c.b / 255) }
+
+/// Кружок из 4 оттенков (как свет течёт по контуру).
+struct Swatch: View {
+    let colors: Pal4
+    var size: CGFloat = 26
+    var body: some View {
+        let cs = colors.map(swiftUIColor)
+        Circle()
+            .fill(AngularGradient(colors: cs + [cs[0]], center: .center))
+            .frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+    }
+}
+
 struct SliderRow: View {
     let title: String
     let icon: String
@@ -986,7 +1291,6 @@ struct SliderRow: View {
     let range: ClosedRange<Double>
     let label: (Double) -> String
     var onEdit: (Bool) -> Void = { _ in }
-    var onValue: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -996,26 +1300,52 @@ struct SliderRow: View {
                 Text(label(value)).font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
             }
             Slider(value: $value, in: range, onEditingChanged: onEdit).controlSize(.small)
-                .onChanged(of: value) { _ in onValue() }
         }
     }
 }
 
+/// Строка события: значок, название, подпись про цвет, ▶, свой цвет, вкл/выкл.
 struct EventRow: View {
+    @ObservedObject var s = Settings.shared
+    let group: EventGroup
     let title: String
     let icon: String
-    let tint: Color
     @Binding var on: Bool
     let preview: () -> Void
+    @State private var pending: DispatchWorkItem?
+
+    private var colors: Pal4 { Colors.of(Effects.main(group)) }
+    private var hasCustom: Bool { s.customColor(group) != nil }
+
+    private var pick: Binding<Color> {
+        Binding(get: { swiftUIColor(colors[0]) }, set: { c in
+            guard let n = NSColor(c).usingColorSpace(.sRGB) else { return }
+            s.custom[group.rawValue] = rgbToHex((Double(n.redComponent) * 255, Double(n.greenComponent) * 255, Double(n.blueComponent) * 255))
+            // пока крутят цвет — не дёргаем анимацию на каждый шаг, показываем, когда остановились
+            pending?.cancel()
+            let w = DispatchWorkItem { preview() }
+            pending = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: w)
+        })
+    }
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(swiftUIColor(colors[0]))
                 .frame(width: 28, height: 28)
-                .background(tint.opacity(0.16), in: Circle())
-            Text(title).font(.system(size: 13))
+                .background(swiftUIColor(colors[0]).opacity(0.16), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13))
+                HStack(spacing: 6) {
+                    Text(Colors.caption(group)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    if hasCustom {
+                        Button(L("Сбросить", "Reset")) { s.custom[group.rawValue] = nil }
+                            .buttonStyle(.plain).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Color.accentColor)
+                    }
+                }
+            }
             Spacer()
             Button(action: preview) {
                 Image(systemName: "play.fill").font(.system(size: 10, weight: .bold))
@@ -1024,6 +1354,15 @@ struct EventRow: View {
             }
             .buttonStyle(.plain)
             .help(L("Показать анимацию", "Show animation"))
+            ZStack(alignment: .topTrailing) {
+                Swatch(colors: colors, size: 22)
+                    .overlay(ColorPicker("", selection: pick, supportsOpacity: false).labelsHidden().opacity(0.02))
+                if hasCustom {
+                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1)).offset(x: 2, y: -2)
+                }
+            }
+            .help(L("Свой цвет", "Custom color"))
             Toggle("", isOn: $on).toggleStyle(.switch).labelsHidden().controlSize(.small)
         }
     }
@@ -1101,6 +1440,7 @@ struct SettingsView: View {
     @State var login = SMAppService.mainApp.status == .enabled
 
     private func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+    private func times(_ v: Double) -> String { String(format: "×%.1f", v) }
 
     private func card<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -1111,19 +1451,35 @@ struct SettingsView: View {
         .modifier(GlassCard())
     }
 
-    /// Ползунок свечения: пока держишь — горит ровное свечение и меняется вживую.
-    private func glow(_ title: String, _ icon: String, _ v: Binding<Double>, _ r: ClosedRange<Double>,
-                      _ label: @escaping (Double) -> String) -> some View {
-        SliderRow(title: title, icon: icon, value: v, range: r, label: label,
-                  onEdit: { e in e ? engine.beginPreview() : engine.endPreview() },
-                  onValue: { engine.updatePreview() })
-    }
-
-    /// Ползунок движения: отпустил — проигрывается анимация с новыми значениями.
-    private func motion(_ title: String, _ icon: String, _ v: Binding<Double>, _ r: ClosedRange<Double>,
+    /// Ползунок: пока держишь — эталонная анимация крутится по кругу и сразу меняется.
+    private func slider(_ title: String, _ icon: String, _ v: Binding<Double>, _ r: ClosedRange<Double>,
                         _ label: @escaping (Double) -> String) -> some View {
         SliderRow(title: title, icon: icon, value: v, range: r, label: label,
-                  onEdit: { e in if !e { engine.play(Effects.airpodsOn, force: true) } })
+                  onEdit: { e in e ? engine.beginLoop() : engine.endLoop() })
+    }
+
+    private var themes: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
+            ForEach(Theme.allCases) { t in
+                Button {
+                    s.theme = t                         // свои цвета событий тема не трогает (DESIGN.md §7)
+                    engine.play(Effects.charging(fromLow: false), force: true)
+                } label: {
+                    HStack(spacing: 7) {
+                        Swatch(colors: t == .classic ? [Classic.red[0], Classic.green[0], Classic.blue[0], Classic.indigo[0]] : t.colors, size: 16)
+                        Text(t.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 7)
+                    .background(Color.primary.opacity(s.theme == t ? 0.12 : 0.04),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(s.theme == t ? Color.accentColor : .clear, lineWidth: 1.2))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     var body: some View {
@@ -1137,12 +1493,7 @@ struct SettingsView: View {
     var content: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(LinearGradient(colors: [Color(red: 0.35, green: 0.55, blue: 1), Color(red: 0.6, green: 0.4, blue: 1)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Image(systemName: "sparkles").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
-                }
-                .frame(width: 34, height: 34)
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(appName).font(.system(size: 16, weight: .semibold))
                     Text(L("Мягкий свет по краям экрана", "Soft light around your screen")).font(.system(size: 12)).foregroundStyle(.secondary)
@@ -1152,35 +1503,40 @@ struct SettingsView: View {
             }
             .padding(.top, 30)
 
+            card(L("Тема", "Theme")) { themes }
+
             card(L("Свечение", "Glow")) {
                 Toggle(isOn: $s.autoBrightness) {
                     Label(L("Авто-яркость по фону", "Auto brightness"), systemImage: "circle.lefthalf.filled").font(.system(size: 13, weight: .medium))
                 }
                 .toggleStyle(.switch).controlSize(.small)
-                .onChanged(of: s.autoBrightness) { _ in engine.flashPreview() }
-                glow(s.autoBrightness ? L("Базовая яркость", "Base brightness") : L("Яркость", "Brightness"), "sun.max", $s.brightness, 0.1...1, pct)
-                glow(L("Толщина", "Thickness"), "square.dashed", $s.thickness, 1.5...6, { String(format: "%.1f", $0) })
-                glow(L("Волна", "Wave"), "water.waves", $s.wave, 0...0.5, pct)
-                glow(L("Яркость сверху", "Top edge"), "menubar.rectangle",
-                     Binding(get: { 1 - s.topDim }, set: { s.topDim = 1 - $0 }), 0...1, pct)
+                .onChanged(of: s.autoBrightness) { _ in engine.play(Effects.airpodsOn, force: true) }
+                slider(L("Яркость", "Brightness"), "sun.max", $s.gain, 0.3...1.4, pct)
+                slider(L("Насыщенность на тёмном", "Saturation on dark"), "drop", $s.satDark, 0.8...1.8, pct)
+                slider(L("Толщина", "Thickness"), "square.dashed", $s.thick, 0.5...2, pct)
+                slider(L("Ореол", "Halo"), "sparkle", $s.bloom, 0.3...2, pct)
+                slider(L("Яркость сверху", "Top edge"), "menubar.rectangle", $s.top, 0.2...1, pct)
             }
 
             card(L("Движение", "Motion")) {
-                motion(L("Плавность появления", "Fade-in softness"), "wind", $s.smoothness, 0...1, pct)
-                motion(L("Скорость", "Speed"), "hare", $s.speed, 0.5...2, { String(format: "×%.1f", $0) })
-                Toggle(isOn: $s.pulse) {
-                    Label(L("Мягкий пульс", "Soft pulse"), systemImage: "heart").font(.system(size: 13, weight: .medium))
+                slider(L("Длительность", "Duration"), "timer", $s.durationScale, 0.7...1.6, times)
+                Toggle(isOn: $s.press) {
+                    Label(L("Нажатие (пружинка)", "Press effect"), systemImage: "hand.tap").font(.system(size: 13, weight: .medium))
                 }
                 .toggleStyle(.switch).controlSize(.small)
-                .onChanged(of: s.pulse) { _ in engine.play(Effects.airpodsOn, force: true) }
+                .onChanged(of: s.press) { _ in engine.play(Effects.airpodsOn, force: true) }
             }
 
             card(L("События", "Events")) {
-                EventRow(title: L("Низкий заряд", "Low battery"), icon: "battery.25", tint: .red, on: $s.onBattery) { play(.battery) }
-                EventRow(title: L("Зарядка", "Charging"), icon: "bolt.fill", tint: .green, on: $s.onCharging) { play(.charging) }
-                EventRow(title: "AirPods", icon: "airpods", tint: .blue, on: $s.onAirPods) { play(.airpods) }
-                EventRow(title: L("Перегрев", "Overheating"), icon: "thermometer.medium", tint: .orange, on: $s.onHeat) { play(.heat) }
-                EventRow(title: L("Фокусирование", "Focus"), icon: "moon.fill", tint: .indigo, on: $s.onFocus) { play(.focus) }
+                EventRow(group: .battery, title: L("Низкий заряд", "Low battery"), icon: "battery.25", on: $s.onBattery) { play(.battery) }
+                EventRow(group: .charging, title: L("Зарядка", "Charging"), icon: "bolt.fill", on: $s.onCharging) { play(.charging) }
+                EventRow(group: .airpods, title: "AirPods", icon: "airpods", on: $s.onAirPods) { play(.airpods) }
+                EventRow(group: .heat, title: L("Перегрев", "Overheating"), icon: "thermometer.medium", on: $s.onHeat) { play(.heat) }
+                EventRow(group: .focus, title: L("Фокусирование", "Focus"), icon: "moon.fill", on: $s.onFocus) { play(.focus) }
+                if !s.custom.isEmpty {
+                    Button(L("Сбросить все цвета к теме", "Reset all colors to theme")) { s.custom = [:] }
+                        .controlSize(.small)
+                }
                 FocusSetup()
             }
 
@@ -1195,17 +1551,18 @@ struct SettingsView: View {
                         } catch { Log.write("Запуск при входе: \(error)") }
                     }
                 Spacer()
-                Button(L("Сбросить", "Reset")) { s.reset() }.controlSize(.small)
+                Button(L("Сбросить", "Reset")) { s.resetLook() }.controlSize(.small)
+                    .help(L("Вернуть яркость, толщину и движение к стандартным", "Reset glow and motion to defaults"))
             }
             .padding(.horizontal, 4)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 14)
-        .frame(width: 370)
+        .frame(width: 390)
     }
 
     private func play(_ g: EventGroup) {
-        engine.play(Effects.preview(g), force: true, seconds: 4)
+        engine.play(Effects.preview(g), force: true)
     }
 }
 
@@ -1286,7 +1643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.thermalChanged()
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.engine.overlay.rebuild()
+            self?.engine.overlay.screenChanged()
             self?.engine.backdrop.refresh()
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1371,7 +1728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         default: heat = nil
         }
         if (was == nil) != (heat == nil) { Log.write("Нагрев: \(heat == nil ? "остыл" : "горячо")") }
-        if let was, heat == nil { engine.play(Effects.cool(from: was.pal)) }
+        if was != nil, heat == nil { engine.play(Effects.cool) }
         refreshPersistent()
     }
 
@@ -1433,8 +1790,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+#if GLOW_TEST
+RenderTest.run()
+#else
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()
+#endif
