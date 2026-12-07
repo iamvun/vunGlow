@@ -1,13 +1,53 @@
-// EdgeGlow — мягкое свечение по краям экрана Mac на системные события.
-// Сборка: ./build.sh
+// vunGlow — мягкое свечение по краям экрана Mac на системные события.
+// by iamvun · MIT · Сборка: ./build.sh
+//
+// Работает без системных разрешений:
+//  • батарея и зарядка — IOKit;
+//  • AirPods и наушники — CoreAudio (смена устройства вывода звука);
+//  • Фокус — ссылка vunglow://focus/on|off из автоматизации «Команд»
+//    (запасной путь — файл режимов, если у приложения есть Полный доступ к диску);
+//  • авто-яркость — по обоям и светлой/тёмной теме, без записи экрана.
 
 import AppKit
 import SwiftUI
 import Combine
 import IOKit.ps
-import IOBluetooth
+import CoreAudio
 import ServiceManagement
-import ScreenCaptureKit
+
+let appName = "vunGlow"
+
+// MARK: - Язык интерфейса (по системе: русский или английский)
+
+let isRussian = (Locale.preferredLanguages.first ?? "en").hasPrefix("ru")
+@inline(__always) func L(_ ru: String, _ en: String) -> String { isRussian ? ru : en }
+
+// MARK: - Журнал (~/Library/Logs/vunGlow.log) — для разбора, почему что-то не сработало
+
+enum Log {
+    static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/vunGlow.log")
+    private static let q = DispatchQueue(label: "vunglow.log")
+    private static let fmt: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f
+    }()
+
+    static func write(_ s: String) {
+        let line = "\(fmt.string(from: Date()))  \(s)\n"
+        q.async {
+            let fm = FileManager.default
+            if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 300_000 {
+                let old = url.appendingPathExtension("old")
+                try? fm.removeItem(at: old)
+                try? fm.moveItem(at: url, to: old)
+            }
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
+        }
+    }
+}
 
 // MARK: - Математика и цвета
 
@@ -23,6 +63,7 @@ enum Pal {
     static let red    = Palette(a: (255, 59, 48),   b: (255, 95, 140))
     static let green  = Palette(a: (52, 199, 89),   b: (90, 230, 200))
     static let blue   = Palette(a: (70, 150, 255),  b: (150, 120, 255))
+    static let paleBlue = Palette(a: (150, 190, 240), b: (180, 170, 240))
     static let grey   = Palette(a: (140, 160, 190), b: (180, 190, 215))
     static let orange = Palette(a: (255, 149, 0),   b: (255, 96, 60))
     static let silver = Palette(a: (235, 238, 245), b: (170, 190, 220))
@@ -42,7 +83,10 @@ final class Settings: ObservableObject {
         "brightness": 0.34, "autoBrightness": true, "thickness": 3.0, "wave": 0.17, "topDim": 0.5,
         "smoothness": 0.4, "speed": 1.0, "pulse": true,
         "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true,
+        "focusLinked": false,
     ]
+    private static let keys = ["brightness", "autoBrightness", "thickness", "wave", "topDim", "smoothness", "speed", "pulse",
+                               "on.battery", "on.charging", "on.airpods", "on.heat", "on.focus"]
 
     @Published var brightness: Double     { didSet { d.set(brightness, forKey: "brightness") } }
     @Published var autoBrightness: Bool   { didSet { d.set(autoBrightness, forKey: "autoBrightness") } }
@@ -57,9 +101,12 @@ final class Settings: ObservableObject {
     @Published var onAirPods: Bool        { didSet { d.set(onAirPods, forKey: "on.airpods") } }
     @Published var onHeat: Bool           { didSet { d.set(onHeat, forKey: "on.heat") } }
     @Published var onFocus: Bool          { didSet { d.set(onFocus, forKey: "on.focus") } }
+    /// Фокус уже приходил по ссылке из «Команд» — подсказку по настройке можно свернуть.
+    @Published var focusLinked: Bool      { didSet { d.set(focusLinked, forKey: "focusLinked") } }
 
     private init() {
         let d = UserDefaults.standard      // локальная копия: self ещё не готов
+        Settings.migrateFromEdgeGlow(d)
         d.register(defaults: Settings.defaults)
         brightness = d.double(forKey: "brightness")
         autoBrightness = d.bool(forKey: "autoBrightness")
@@ -74,6 +121,17 @@ final class Settings: ObservableObject {
         onAirPods = d.bool(forKey: "on.airpods")
         onHeat = d.bool(forKey: "on.heat")
         onFocus = d.bool(forKey: "on.focus")
+        focusLinked = d.bool(forKey: "focusLinked")
+    }
+
+    /// Один раз переносим настройки из старой версии (EdgeGlow, app.edgeglow).
+    private static func migrateFromEdgeGlow(_ d: UserDefaults) {
+        guard !d.bool(forKey: "migrated.edgeglow") else { return }
+        d.set(true, forKey: "migrated.edgeglow")
+        guard let old = UserDefaults(suiteName: "app.edgeglow") else { return }
+        var n = 0
+        for k in keys { if let v = old.object(forKey: k) { d.set(v, forKey: k); n += 1 } }
+        if n > 0 { Log.write("Настройки перенесены из EdgeGlow: \(n)") }
     }
 
     func isOn(_ g: EventGroup) -> Bool {
@@ -101,6 +159,7 @@ final class Settings: ObservableObject {
 let cornerPt = 12.0
 let lightBoost = 1.6     // насколько усиливать свечение на светлом фоне (авто-яркость)
 let darkDim = 0.7        // и насколько приглушать на тёмном
+let warningFloor: Float = 0.42   // предупреждения о батарее не бывают тусклее этого — их важно заметить
 
 // MARK: - Эффекты
 
@@ -118,29 +177,33 @@ struct Effect {
 }
 
 enum Effects {
-    static let battery15 = Effect(id: "b15", title: "Батарея 15%", group: .battery, amp: 0.85, duration: 3, pal: Pal.red)
-    static let battery10 = Effect(id: "b10", title: "Батарея 10%", group: .battery, amp: 1, duration: 3, pulses: 2, pal: Pal.red)
-    static let battery5 = Effect(id: "b5", title: "Батарея 5%", group: .battery, amp: 1, duration: 1.9, pulses: 0,
+    static let battery15 = Effect(id: "b15", title: L("Батарея 15%", "Battery 15%"), group: .battery, amp: 0.85, duration: 3, pal: Pal.red)
+    static let battery10 = Effect(id: "b10", title: L("Батарея 10%", "Battery 10%"), group: .battery, amp: 1, duration: 3, pulses: 2, pal: Pal.red)
+    static let battery5 = Effect(id: "b5", title: L("Батарея 5%", "Battery 5%"), group: .battery, amp: 1, duration: 1.9, pulses: 0,
                                  loop: ([0.35, 1, 0.35, 0.35], [0, 0.29, 0.6, 1]), pal: Pal.red)
     static func charging(fromLow: Bool) -> Effect {
-        Effect(id: "chg", title: "Зарядка подключена", group: .charging, amp: 0.9, duration: 3,
+        Effect(id: "chg", title: L("Зарядка подключена", "Charging"), group: .charging, amp: 0.9, duration: 3,
                pal: Pal.green, from: fromLow ? Pal.red : nil)
     }
-    static let unplugged  = Effect(id: "unplug", title: "Зарядка отключена", group: .charging, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.silver)
-    static let airpodsOn  = Effect(id: "apOn", title: "AirPods подключены", group: .airpods, amp: 0.9, duration: 3, pal: Pal.blue)
-    static let airpodsOff = Effect(id: "apOff", title: "AirPods отключены", group: .airpods, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.grey)
-    static let hot = Effect(id: "hot", title: "Нагрев", group: .heat, amp: 0.8, duration: 5.2, pulses: 0,
+    static let unplugged  = Effect(id: "unplug", title: L("Зарядка отключена", "Unplugged"), group: .charging, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.silver)
+    static let airpodsOn  = Effect(id: "apOn", title: L("AirPods подключены", "AirPods connected"), group: .airpods, amp: 0.9, duration: 3, pal: Pal.blue)
+    static let airpodsOff = Effect(id: "apOff", title: L("AirPods отключены", "AirPods disconnected"), group: .airpods, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.grey)
+    static let airpodsAway = Effect(id: "apAway", title: L("AirPods ушли на другое устройство", "AirPods moved to another device"),
+                                    group: .airpods, amp: 0.6, duration: 2.6, pulses: 0, pal: Pal.paleBlue, from: Pal.blue)
+    static let hot = Effect(id: "hot", title: L("Нагрев", "Overheating"), group: .heat, amp: 0.8, duration: 5.2, pulses: 0,
                             loop: ([0.85, 1, 0.85], [0, 0.5, 1]), pal: Pal.orange, flow: 0.6)
     static func cool(from heat: Palette) -> Effect {
-        Effect(id: "cool", title: "Остыл", group: .heat, amp: 0.8, duration: 2.8, pulses: 0, pal: Pal.blue, from: heat, flow: 0.9)
+        Effect(id: "cool", title: L("Остыл", "Cooled down"), group: .heat, amp: 0.8, duration: 2.8, pulses: 0, pal: Pal.blue, from: heat, flow: 0.9)
     }
-    static let focusOn  = Effect(id: "focusOn", title: "Фокусирование включено", group: .focus, amp: 0.75, duration: 3.4,
+    static let focusOn  = Effect(id: "focusOn", title: L("Фокусирование включено", "Focus on"), group: .focus, amp: 0.75, duration: 3.4,
                                  pal: Pal.indigo, flow: 0.7)
-    static let focusOff = Effect(id: "focusOff", title: "Фокусирование выключено", group: .focus, amp: 0.7, duration: 3, pulses: 0,
+    static let focusOff = Effect(id: "focusOff", title: L("Фокусирование выключено", "Focus off"), group: .focus, amp: 0.7, duration: 3, pulses: 0,
                                  pal: Pal.dawn, from: Pal.indigo, flow: 0.8)
 
     static let demo: [Effect] = [battery15, battery10, battery5, charging(fromLow: true), unplugged,
-                                 airpodsOn, airpodsOff, hot, cool(from: Pal.orange), focusOn, focusOff]
+                                 airpodsOn, airpodsOff, airpodsAway, hot, cool(from: Pal.orange), focusOn, focusOff]
+
+    static func byID(_ id: String) -> Effect? { demo.first { $0.id.lowercased() == id.lowercased() } }
 
     static func preview(_ g: EventGroup) -> Effect {
         switch g {
@@ -163,7 +226,7 @@ final class Masks {
     let W: Int, H: Int
     private var idx: [Int] = []
     private var dist: [Double] = [], ang: [Double] = [], wt: [Double] = []
-    private let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    private let space = CGColorSpace(name: CGColorSpace.linearGray)!
     private let topDim: Double, brightness: Double
 
     init(size: CGSize, notch: CGRect?, cut: Double, topDim: Double, brightness: Double) {
@@ -206,7 +269,7 @@ final class Masks {
     }
 
     func image(_ f: (Double, Double) -> Double) -> CGImage {
-        var buf = [UInt16](repeating: 0, count: W * H * 4)
+        var buf = [UInt16](repeating: 0, count: W * H * 2)      // серый + прозрачность: маске цвет не нужен
         var seed: UInt32 = 0x9E3779B9
         let dither = 1.5 / 255 / max(0.15, brightness)
         buf.withUnsafeMutableBufferPointer { b in
@@ -218,13 +281,13 @@ final class Masks {
                 let a = clamp(f(dist[i], ang[i]) * wt[i])
                 let v = a > 0.0005 ? clamp(a + (r1 + r2 - 1) * dither) : 0
                 let q = UInt16(v * 65535)
-                let j = idx[i] * 4
-                b[j] = q; b[j + 1] = q; b[j + 2] = q; b[j + 3] = q
+                let j = idx[i] * 2
+                b[j] = q; b[j + 1] = q
             }
         }
         let data = buf.withUnsafeBufferPointer { Data(buffer: $0) }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
-        return CGImage(width: W, height: H, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: W * 8,
+        return CGImage(width: W, height: H, bitsPerComponent: 16, bitsPerPixel: 32, bytesPerRow: W * 4,
                        space: space, bitmapInfo: info, provider: CGDataProvider(data: data as CFData)!,
                        decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
     }
@@ -247,47 +310,63 @@ final class Masks {
     }
 }
 
-// MARK: - Яркость фона под краями экрана
+// MARK: - Яркость фона под краями экрана (без записи экрана)
 
-/// Раз в пару секунд — крошечный снимок экрана (160 px), меряем яркость у краёв.
-/// Нужен доступ «Запись экрана»; без него свечение работает в обычном режиме.
+/// Оцениваем, светло или темно у краёв экрана: по теме (светлая/тёмная — какого цвета окна)
+/// и по краям обоев. Обои читаем один раз при смене картинки — снимков экрана не делаем.
 final class Backdrop {
     private(set) var light: Double = 0
-    private var busy = false
+    private var wallURL: URL?
+    private var wallLuma: Double?
 
     func start() {
-        if Settings.shared.autoBrightness && !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-        sample()
-        Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in self?.sample() }
-        let nc = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
-            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.sample() }
-            }
+        refresh()
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+                                                            object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.refresh() }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in self?.refresh() }
     }
 
-    func sample() {
-        guard Settings.shared.autoBrightness, !busy, CGPreflightScreenCaptureAccess() else { return }
-        guard #available(macOS 14, *) else { return }
-        busy = true
-        Task {
-            defer { DispatchQueue.main.async { self.busy = false } }
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { return }
-                let pid = ProcessInfo.processInfo.processIdentifier
-                let mine = content.windows.filter { $0.owningApplication?.processID == pid }
-                let filter = SCContentFilter(display: display, excludingWindows: mine)
-                let cfg = SCStreamConfiguration()
-                cfg.width = 160
-                cfg.height = max(1, Int(160 * Double(display.height) / Double(max(1, display.width))))
-                cfg.showsCursor = false
-                let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-                let l = Backdrop.edgeLuma(img)
-                DispatchQueue.main.async { self.light = smooth(0.35, 0.75, l) }
-            } catch { }
+    private var isDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Дёшево: картинку обоев перечитываем, только если она сменилась.
+    func refresh() {
+        guard let screen = NSScreen.screens.first else { return }
+        let url = NSWorkspace.shared.desktopImageURL(for: screen)
+        if url != wallURL {
+            wallURL = url
+            wallLuma = nil
+            if let url {
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let l = Backdrop.edgeLuma(of: url)
+                    DispatchQueue.main.async {
+                        guard let self, self.wallURL == url else { return }
+                        self.wallLuma = l
+                        self.recompute()
+                    }
+                }
+            }
         }
+        recompute()
+    }
+
+    private func recompute() {
+        let theme = isDark ? 0.12 : 0.85                     // окна в тёмной теме тёмные, в светлой — белые
+        let wall = wallLuma ?? (isDark ? 0.2 : 0.6)
+        light = smooth(0.35, 0.75, 0.6 * theme + 0.4 * wall)
+    }
+
+    static func edgeLuma(of url: URL) -> Double? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: 160,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return edgeLuma(img)
     }
 
     static func edgeLuma(_ img: CGImage) -> Double {
@@ -324,14 +403,19 @@ final class Overlay {
     private let waveGroup = CALayer()
     private let waves = [CALayer(), CALayer(), CALayer()]
     private var params: MaskParams?
-    private var buildToken = 0
     private var bag = Set<AnyCancellable>()
+
+    // Маски строятся в фоне по очереди: пока строится одна, копим только самую свежую просьбу.
+    private let buildQueue = DispatchQueue(label: "vunglow.masks", qos: .userInitiated)
+    private var building = false
+    private var pending: MaskParams?
 
     init() {
         rebuild()
+        // Во время движения ползунка пересобираем маски примерно 15 раз в секунду (а не только после отпускания).
         Settings.shared.objectWillChange
-            .debounce(for: .milliseconds(90), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.rebuild() }
+            .throttle(for: .milliseconds(66), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.rebuild() } }   // async: значение к этому моменту уже записано
             .store(in: &bag)
     }
 
@@ -377,9 +461,9 @@ final class Overlay {
             win.contentView = v
             win.orderFrontRegardless()
         }
-        win.setFrame(frame, display: false)
+        if win.frame != frame { win.setFrame(frame, display: false) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for l in all() { l.frame = CGRect(origin: .zero, size: frame.size) }
+        for l in all() where l.frame.size != frame.size { l.frame = CGRect(origin: .zero, size: frame.size) }
         CATransaction.commit()
 
         var notch: CGRect? = nil
@@ -387,19 +471,30 @@ final class Overlay {
             notch = CGRect(x: l.maxX - frame.minX, y: 0, width: r.minX - l.maxX, height: screen.safeAreaInsets.top)
         }
         let s = Settings.shared
-        let p = MaskParams(size: frame.size, notch: notch, thickness: s.thickness, wave: s.wave, topDim: s.topDim, brightness: s.brightness)
+        // яркость влияет только на силу дизеринга — округляем, чтобы ползунок яркости не пересобирал маски на каждый шаг
+        let p = MaskParams(size: frame.size, notch: notch, thickness: s.thickness, wave: s.wave, topDim: s.topDim,
+                           brightness: (s.brightness * 10).rounded() / 10)
         guard p != params else { return }
         params = p
-        buildToken += 1
-        let token = buildToken
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        schedule(p)
+    }
+
+    private func schedule(_ p: MaskParams) {
+        if building { pending = p; return }
+        building = true
+        buildQueue.async { [weak self] in
+            let t0 = CACurrentMediaTime()
             let m = Masks.build(p)
+            let ms = Int((CACurrentMediaTime() - t0) * 1000)
             DispatchQueue.main.async {
-                guard let self, self.buildToken == token else { return }
+                guard let self else { return }
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 self.thin.contents = m.thin
                 for (l, img) in zip(self.waves, m.waves) { l.contents = img }
                 CATransaction.commit()
+                self.building = false
+                if ms > 150 { Log.write("Маски собирались долго: \(ms) мс") }
+                if let next = self.pending { self.pending = nil; self.schedule(next) }
             }
         }
     }
@@ -434,7 +529,6 @@ final class Overlay {
     func run(_ fx: Effect, reduceMotion: Bool, light rawLight: Double) {
         let s = Settings.shared
         let light = s.autoBrightness ? rawLight : 0
-        let auto = s.autoBrightness
         let now = CACurrentMediaTime()
         let speed = max(0.25, s.speed)
         let D = fx.duration / speed
@@ -442,7 +536,6 @@ final class Overlay {
         all().forEach { $0.removeAllAnimations() }
         deepen = light
         let amp = amplitude(fx, light: rawLight)
-        _ = auto
         outer.opacity = amp
         inner.opacity = 0
         color.colors = colors(fx.pal)
@@ -525,7 +618,9 @@ final class Overlay {
         let s = Settings.shared
         let light = s.autoBrightness ? rawLight : 0
         let factor = s.autoBrightness ? (darkDim + (1 + lightBoost - darkDim) * light) : 1
-        return Float(min(1, s.brightness * fx.amp * factor))
+        var a = Float(min(1, s.brightness * fx.amp * factor))
+        if fx.group == .battery && fx.id != "preview" { a = max(a, warningFloor) }   // низкий заряд должно быть видно
+        return a
     }
 
     /// Живое обновление яркости и цвета без перезапуска анимации (для предпросмотра).
@@ -577,6 +672,7 @@ final class Engine {
         token += 1
         let t = token
         busy = true
+        backdrop.refresh()
         overlay.run(fx, reduceMotion: reduce, light: backdrop.light)
         let length = fx.loop != nil ? seconds : fx.duration / max(0.25, Settings.shared.speed)
         DispatchQueue.main.asyncAfter(deadline: .now() + length) { [weak self] in
@@ -606,11 +702,11 @@ final class Engine {
                 guard let self, self.token == t else { return }
                 self.overlay.stop()
             }
-        } else { idle() }
+        } else if fx != nil { idle() }
     }
 
     // MARK: Предпросмотр в настройках
-    static let steady = Effect(id: "preview", title: "Предпросмотр", group: .airpods, amp: 0.9, duration: 4, pulses: 0,
+    static let steady = Effect(id: "preview", title: "Preview", group: .airpods, amp: 0.9, duration: 4, pulses: 0,
                                loop: ([1, 1], [0, 1]), pal: Pal.blue, flow: 0.8)
     private var previewing = false
 
@@ -657,6 +753,8 @@ final class Battery {
     private(set) var onAC = true
     private(set) var percent = 100
     private var started = false
+    private var simulatedUntil: Date?
+    private var quietSourceChange = false
     var onChange: ((_ sourceChanged: Bool) -> Void)?
 
     func start() {
@@ -670,6 +768,8 @@ final class Battery {
     }
 
     func poll() {
+        if let u = simulatedUntil, Date() < u { return }   // идёт проверка из меню «Отладка»
+        simulatedUntil = nil
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return }
         let type: String = IOPSGetProvidingPowerSourceType(blob).map { $0.takeUnretainedValue() as String } ?? "AC Power"
         let ac = type == "AC Power"
@@ -677,67 +777,162 @@ final class Battery {
         if let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
             for ps in list {
                 if let desc = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
+                   desc["Type"] as? String == "InternalBattery" || desc["Type"] == nil,
                    let cur = desc["Current Capacity"] as? Int, let mx = desc["Max Capacity"] as? Int, mx > 0 {
-                    pct = cur * 100 / mx
+                    pct = Int((Double(cur) * 100 / Double(mx)).rounded())
                 }
             }
         }
-        let changed = started && ac != onAC
+        update(ac: ac, percent: pct)
+    }
+
+    /// Отладка: притвориться, что Mac на батарее с заданным зарядом (на 20 секунд).
+    func simulate(_ pct: Int) {
+        simulatedUntil = Date().addingTimeInterval(20)
+        onAC = false                                   // без эффекта «зарядка отключена»
+        update(ac: false, percent: pct)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.5) { [weak self] in
+            self?.quietSourceChange = true             // и без «зарядка подключена» при возврате
+            self?.poll()
+        }
+    }
+
+    private func update(ac: Bool, percent pct: Int) {
+        let changed = started && ac != onAC && !quietSourceChange
+        quietSourceChange = false
+        if !started || changed || pct != percent {
+            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")")
+        }
         onAC = ac; percent = pct; started = true
         onChange?(changed)
     }
 }
 
-/// Bluetooth-аудио: AirPods и другие наушники.
-final class BTWatcher: NSObject {
-    var onChange: ((Bool) -> Void)?
-    private var note: IOBluetoothUserNotification?
-    private let started = Date()
+/// AirPods и другие Bluetooth-наушники — по смене устройства вывода звука (CoreAudio, разрешений не нужно).
+final class AudioWatcher {
+    enum Change { case connected, disconnected, away }
+    var onChange: ((Change) -> Void)?
+    private var current: AudioDeviceID = 0
+    private var currentIsBT = false
 
     func start() {
-        note = IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(connected(_:device:)))
+        current = AudioWatcher.defaultOutput()
+        currentIsBT = AudioWatcher.isBluetooth(current)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main) { [weak self] _, _ in
+            self?.outputChanged()
+        }
     }
-    @objc func connected(_ n: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard device.deviceClassMajor == 0x04 else { return }   // класс «аудио»
-        device.register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:)))
-        if Date().timeIntervalSince(started) > 3 { onChange?(true) }
+
+    private func outputChanged() {
+        let prev = current, prevBT = currentIsBT
+        let now = AudioWatcher.defaultOutput()
+        guard now != prev else { return }
+        current = now
+        currentIsBT = AudioWatcher.isBluetooth(now)
+        Log.write("Звук: вывод → «\(AudioWatcher.name(now))»\(currentIsBT ? " (Bluetooth)" : "")")
+        if currentIsBT {
+            onChange?(.connected)
+        } else if prevBT {
+            // Наушники остались в системе — звук просто ушёл (на iPhone или выбрали другой вывод).
+            // Пропали из системы — их отключили или убрали в кейс.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                let still = AudioWatcher.devices().contains(prev)
+                Log.write("Звук: Bluetooth-наушники \(still ? "ушли на другое устройство" : "отключены")")
+                self?.onChange?(still ? .away : .disconnected)
+            }
+        }
     }
-    @objc func disconnected(_ n: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        onChange?(false)
+
+    private static func get(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, _ value: inout UInt32) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &value) == noErr
+    }
+
+    static func defaultOutput() -> AudioDeviceID {
+        var id = AudioDeviceID(0)
+        _ = get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, &id)
+        return id
+    }
+
+    static func isBluetooth(_ id: AudioDeviceID) -> Bool {
+        var t = UInt32(0)
+        guard id != 0, get(id, kAudioDevicePropertyTransportType, &t) else { return false }
+        return t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    static func name(_ id: AudioDeviceID) -> String {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &name) == noErr, let n = name else { return "?" }
+        return n.takeRetainedValue() as String
+    }
+
+    static func devices() -> [AudioDeviceID] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(sys, &addr, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(sys, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
     }
 }
 
-/// Фокусирование (в т.ч. «Сон», «Не беспокоить»). Публичного API нет, поэтому читаем
-/// системный файл активных режимов. Для чтения нужен «Полный доступ к диску».
+/// Фокусирование (в т.ч. «Сон», «Не беспокоить»). Основной путь — ссылки vunglow://focus/on|off
+/// из автоматизации «Команд» (разрешений не нужно). Запасной — системный файл активных режимов:
+/// читается, только если у приложения уже есть «Полный доступ к диску».
 final class FocusWatcher: ObservableObject {
-    @Published private(set) var accessible = true
+    @Published private(set) var fileAccessible = false
     var onChange: ((Bool) -> Void)?
     private var last: Bool?
     private var lastStamp: Date?
+    private var timer: Timer?
     private let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
 
     func start() {
         poll()
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+        schedule()
+    }
+
+    /// Есть доступ — проверяем раз в секунду (дёшево: только дата изменения файла); нет — раз в минуту.
+    private func schedule() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: fileAccessible ? 1 : 60, repeats: true) { [weak self] _ in self?.poll() }
+        t.tolerance = fileAccessible ? 0.3 : 10
         RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// Пришло из ссылки vunglow://focus/on|off.
+    func set(_ on: Bool, source: String) {
+        Log.write("Фокус: \(on ? "вкл" : "выкл") (\(source))")
+        if last != on { onChange?(on) }
+        last = on
     }
 
     func poll() {
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         let stamp = attrs?[.modificationDate] as? Date
         if stamp != nil && stamp == lastStamp { return }
+        let was = fileAccessible
         guard let data = FileManager.default.contents(atPath: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            if accessible { accessible = false }
+            if was { fileAccessible = false; schedule() }
             return
         }
         lastStamp = stamp
-        if !accessible { accessible = true }
+        if !was { fileAccessible = true; schedule() }
         let first = (json["data"] as? [[String: Any]])?.first
         let records = first?["storeAssertionRecords"] as? [Any] ?? []
         let on = !records.isEmpty
-        if let l = last, l != on { onChange?(on) }
-        last = on
+        if last == nil { last = on; return }            // первое чтение — просто запоминаем
+        if last != on { set(on, source: "файл") }
     }
 }
 
@@ -759,6 +954,17 @@ struct GlassCard: ViewModifier {
         c.padding(14)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+    }
+}
+
+extension View {
+    /// onChange, который работает и на macOS 13, и без предупреждений на 14+.
+    @ViewBuilder func onChanged<V: Equatable>(of value: V, _ action: @escaping (V) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            self.onChange(of: value) { _, v in action(v) }
+        } else {
+            self.onChange(of: value, perform: action)
+        }
     }
 }
 
@@ -790,7 +996,7 @@ struct SliderRow: View {
                 Text(label(value)).font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
             }
             Slider(value: $value, in: range, onEditingChanged: onEdit).controlSize(.small)
-                .onChange(of: value) { _ in onValue() }
+                .onChanged(of: value) { _ in onValue() }
         }
     }
 }
@@ -817,15 +1023,80 @@ struct EventRow: View {
                     .background(Color.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
-            .help("Показать анимацию")
+            .help(L("Показать анимацию", "Show animation"))
             Toggle("", isOn: $on).toggleStyle(.switch).labelsHidden().controlSize(.small)
         }
     }
 }
 
+/// Пошаговая настройка Фокуса через «Команды» — вместо Полного доступа к диску.
+struct FocusSetup: View {
+    @ObservedObject var s = Settings.shared
+    @State private var expanded = false
+    @State private var copied: String?
+
+    private func copy(_ url: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url, forType: .string)
+        copied = url
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == url { copied = nil } }
+    }
+
+    private func linkRow(_ url: String) -> some View {
+        HStack(spacing: 6) {
+            Text(url).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            Spacer(minLength: 0)
+            Button(copied == url ? L("Скопировано", "Copied") : L("Копировать", "Copy")) { copy(url) }
+                .controlSize(.mini)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: s.focusLinked ? "checkmark.circle.fill" : "moon.circle")
+                        .foregroundStyle(s.focusLinked ? Color.green : Color.secondary)
+                    Text(s.focusLinked ? L("Фокус подключён через «Команды»", "Focus is connected via Shortcuts")
+                                       : L("Как подключить Фокус (без разрешений)", "Set up Focus (no permissions needed)"))
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("1. Откройте «Команды» → «Автоматизация» → «+» → «Фокусирование».\n2. Выберите режим и «Когда включается», включите «Запускать сразу».\n3. Действие «Открыть URL» с этой ссылкой:",
+                           "1. Open Shortcuts → Automation → + → Focus.\n2. Pick a Focus, choose “When Turning On” and set “Run Immediately”.\n3. Add the “Open URLs” action with this link:"))
+                    linkRow("vunglow://focus/on")
+                    Text(L("4. Так же для «Когда выключается»:", "4. Do the same for “When Turning Off”:"))
+                    linkRow("vunglow://focus/off")
+                    Text(L("Повторите для каждого режима Фокуса, которым пользуетесь.",
+                           "Repeat for every Focus you use."))
+                        .foregroundStyle(.secondary)
+                    Button(L("Открыть «Команды»", "Open Shortcuts")) {
+                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.shortcuts") {
+                            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .font(.system(size: 11))
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var s = Settings.shared
-    @ObservedObject var focus: FocusWatcher
     let engine: Engine
     @State var login = SMAppService.mainApp.status == .enabled
 
@@ -858,6 +1129,9 @@ struct SettingsView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) { content }
             .background(WindowGlass().ignoresSafeArea())
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                login = SMAppService.mainApp.status == .enabled      // могли поменять в Системных настройках
+            }
     }
 
     var content: some View {
@@ -870,68 +1144,58 @@ struct SettingsView: View {
                 }
                 .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("EdgeGlow").font(.system(size: 16, weight: .semibold))
-                    Text("Мягкий свет по краям экрана").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(appName).font(.system(size: 16, weight: .semibold))
+                    Text(L("Мягкий свет по краям экрана", "Soft light around your screen")).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Text("by iamvun").font(.system(size: 11)).foregroundStyle(.tertiary)
             }
             .padding(.top, 30)
 
-            card("Свечение") {
+            card(L("Свечение", "Glow")) {
                 Toggle(isOn: $s.autoBrightness) {
-                    Label("Авто-яркость по фону", systemImage: "circle.lefthalf.filled").font(.system(size: 13, weight: .medium))
+                    Label(L("Авто-яркость по фону", "Auto brightness"), systemImage: "circle.lefthalf.filled").font(.system(size: 13, weight: .medium))
                 }
                 .toggleStyle(.switch).controlSize(.small)
-                .onChange(of: s.autoBrightness) { _ in engine.flashPreview() }
-                glow(s.autoBrightness ? "Базовая яркость" : "Яркость", "sun.max", $s.brightness, 0.1...1, pct)
-                glow("Толщина", "square.dashed", $s.thickness, 1.5...6, { String(format: "%.1f", $0) })
-                glow("Волна", "water.waves", $s.wave, 0...0.5, pct)
-                glow("Яркость сверху", "menubar.rectangle",
+                .onChanged(of: s.autoBrightness) { _ in engine.flashPreview() }
+                glow(s.autoBrightness ? L("Базовая яркость", "Base brightness") : L("Яркость", "Brightness"), "sun.max", $s.brightness, 0.1...1, pct)
+                glow(L("Толщина", "Thickness"), "square.dashed", $s.thickness, 1.5...6, { String(format: "%.1f", $0) })
+                glow(L("Волна", "Wave"), "water.waves", $s.wave, 0...0.5, pct)
+                glow(L("Яркость сверху", "Top edge"), "menubar.rectangle",
                      Binding(get: { 1 - s.topDim }, set: { s.topDim = 1 - $0 }), 0...1, pct)
             }
 
-            card("Движение") {
-                motion("Плавность появления", "wind", $s.smoothness, 0...1, pct)
-                motion("Скорость", "hare", $s.speed, 0.5...2, { String(format: "×%.1f", $0) })
+            card(L("Движение", "Motion")) {
+                motion(L("Плавность появления", "Fade-in softness"), "wind", $s.smoothness, 0...1, pct)
+                motion(L("Скорость", "Speed"), "hare", $s.speed, 0.5...2, { String(format: "×%.1f", $0) })
                 Toggle(isOn: $s.pulse) {
-                    Label("Мягкий пульс", systemImage: "heart").font(.system(size: 13, weight: .medium))
+                    Label(L("Мягкий пульс", "Soft pulse"), systemImage: "heart").font(.system(size: 13, weight: .medium))
                 }
                 .toggleStyle(.switch).controlSize(.small)
-                .onChange(of: s.pulse) { _ in engine.play(Effects.airpodsOn, force: true) }
+                .onChanged(of: s.pulse) { _ in engine.play(Effects.airpodsOn, force: true) }
             }
 
-            card("События") {
-                EventRow(title: "Низкий заряд", icon: "battery.25", tint: .red, on: $s.onBattery) { play(.battery) }
-                EventRow(title: "Зарядка", icon: "bolt.fill", tint: .green, on: $s.onCharging) { play(.charging) }
+            card(L("События", "Events")) {
+                EventRow(title: L("Низкий заряд", "Low battery"), icon: "battery.25", tint: .red, on: $s.onBattery) { play(.battery) }
+                EventRow(title: L("Зарядка", "Charging"), icon: "bolt.fill", tint: .green, on: $s.onCharging) { play(.charging) }
                 EventRow(title: "AirPods", icon: "airpods", tint: .blue, on: $s.onAirPods) { play(.airpods) }
-                EventRow(title: "Перегрев", icon: "thermometer.medium", tint: .orange, on: $s.onHeat) { play(.heat) }
-                EventRow(title: "Фокусирование", icon: "moon.fill", tint: .indigo, on: $s.onFocus) { play(.focus) }
-                if !focus.accessible {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.system(size: 11))
-                        Text("Чтобы видеть Фокусирование, дай EdgeGlow «Полный доступ к диску» и перезапусти его.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        Button("Открыть") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-                }
+                EventRow(title: L("Перегрев", "Overheating"), icon: "thermometer.medium", tint: .orange, on: $s.onHeat) { play(.heat) }
+                EventRow(title: L("Фокусирование", "Focus"), icon: "moon.fill", tint: .indigo, on: $s.onFocus) { play(.focus) }
+                FocusSetup()
             }
 
             HStack {
-                Toggle("Запускать при входе", isOn: $login)
+                Toggle(L("Запускать при входе", "Open at login"), isOn: $login)
                     .toggleStyle(.switch).controlSize(.small).font(.system(size: 13))
-                    .onChange(of: login) { v in
+                    .onChanged(of: login) { v in
+                        let enabled = SMAppService.mainApp.status == .enabled
+                        guard v != enabled else { return }
                         do {
                             if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                        } catch { NSLog("EdgeGlow login item: \(error)") }
+                        } catch { Log.write("Запуск при входе: \(error)") }
                     }
                 Spacer()
-                Button("Сбросить") { s.reset() }.controlSize(.small)
+                Button(L("Сбросить", "Reset")) { s.reset() }.controlSize(.small)
             }
             .padding(.horizontal, 4)
         }
@@ -946,20 +1210,22 @@ struct SettingsView: View {
 }
 
 final class SettingsWindow {
-    private var win: NSWindow?
+    private(set) var win: NSWindow?
+    var isVisible: Bool { win?.isVisible ?? false }
 
-    func show(engine: Engine, focus: FocusWatcher) {
+    func show(engine: Engine) {
         if win == nil {
-            let view = SettingsView(focus: focus, engine: engine)
+            let view = SettingsView(engine: engine)
+            let host = NSHostingView(rootView: view)
             // меряем естественную высоту содержимого без прокрутки
             let ideal = NSHostingView(rootView: view.content).fittingSize
-            let host = NSHostingView(rootView: view)
             let screen = NSScreen.main ?? NSScreen.screens[0]
             let vis = screen.visibleFrame                       // без строки меню и Dock
             let w = ideal.width
             let h = min(ideal.height, vis.height - 24)
             let win = NSWindow(contentRect: NSRect(x: vis.midX - w / 2, y: vis.minY + (vis.height - h) / 2, width: w, height: h),
                                styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            win.title = appName
             win.titlebarAppearsTransparent = true
             win.titleVisibility = .hidden
             win.isMovableByWindowBackground = false            // иначе ползунки тянут всё окно
@@ -968,7 +1234,8 @@ final class SettingsWindow {
             win.isReleasedWhenClosed = false
             win.contentView = host
             win.contentMinSize = NSSize(width: w, height: 320)
-            win.contentMaxSize = NSSize(width: w, height: ideal.height)
+            // запас по высоте: подсказка про Фокус раскрывается
+            win.contentMaxSize = NSSize(width: w, height: ideal.height + 220)
             self.win = win
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -981,30 +1248,35 @@ final class SettingsWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = Engine()
     let battery = Battery()
-    let bt = BTWatcher()
+    let audio = AudioWatcher()
     let focus = FocusWatcher()
     let settingsWindow = SettingsWindow()
     var statusItem: NSStatusItem!
     var heat: Effect? = nil
-    var last15: Date?, last10: Date?
+    var announced = Set<Int>()                      // о каких порогах (15, 10) уже предупредили с последней зарядки
     var quietUntil = Date().addingTimeInterval(3)   // тишина после запуска и пробуждения
     var activity: NSObjectProtocol?
     var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        // не даём macOS усыплять приложение (App Nap) — иначе анимации подвисают
-        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-                                                         reason: "EdgeGlow animations")
+        Log.write("— \(appName) \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") запущен —")
+        // не даём macOS усыплять приложение (App Nap), иначе события и анимации запаздывают
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
+                                                         reason: "vunGlow listens for system events")
         setupMenu()
         engine.backdrop.start()
 
         battery.onChange = { [weak self] changed in self?.batteryChanged(sourceChanged: changed) }
         battery.start()
-        bt.onChange = { [weak self] on in
+        audio.onChange = { [weak self] change in
             guard let self, Date() > self.quietUntil else { return }
-            self.engine.play(on ? Effects.airpodsOn : Effects.airpodsOff)
+            switch change {
+            case .connected: self.engine.play(Effects.airpodsOn)
+            case .disconnected: self.engine.play(Effects.airpodsOff)
+            case .away: self.engine.play(Effects.airpodsAway)
+            }
         }
-        bt.start()
+        audio.start()
         focus.onChange = { [weak self] on in
             self?.engine.play(on ? Effects.focusOn : Effects.focusOff)
         }
@@ -1015,31 +1287,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.engine.overlay.rebuild()
+            self?.engine.backdrop.refresh()
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.quietUntil = Date().addingTimeInterval(6)
+            guard let self else { return }
+            self.quietUntil = Date().addingTimeInterval(6)
+            Log.write("Пробуждение")
+            self.battery.poll()
         }
         // переключатели событий в настройках сразу влияют на постоянные эффекты
         Settings.shared.objectWillChange
             .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.refreshPersistent() }
             .store(in: &bag)
-        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.battery.poll() }
+        let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.battery.poll() }
+        t.tolerance = 15
+        RunLoop.main.add(t, forMode: .common)
         thermalChanged()
     }
+
+    // MARK: Ссылки vunglow:// (для «Команд»)
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { handle(url) }
+        // ссылка «будит» приложение и забирает фокус у текущего окна — возвращаем его, если настройки закрыты
+        if !settingsWindow.isVisible { NSApp.hide(nil) }
+    }
+
+    private func handle(_ url: URL) {
+        guard url.scheme?.lowercased() == "vunglow" else { return }
+        let host = url.host?.lowercased() ?? ""
+        let arg = url.pathComponents.dropFirst().first?.lowercased() ?? ""
+        Log.write("Ссылка: \(url.absoluteString)")
+        switch host {
+        case "focus":
+            guard arg == "on" || arg == "off" else { return }
+            if !Settings.shared.focusLinked { Settings.shared.focusLinked = true }
+            focus.set(arg == "on", source: "Команды")
+        case "play":
+            if let fx = Effects.byID(arg) { engine.play(fx, force: true) }
+        case "settings":
+            openSettings()
+        case "debug":   // vunglow://debug/battery/10 — то же, что «Отладка → Проверить заряд»
+            let parts = Array(url.pathComponents.dropFirst())
+            if parts.count == 2, parts[0] == "battery", let p = Int(parts[1]), (1...100).contains(p) {
+                Log.write("Отладка: проверка заряда \(p)%")
+                announced = []
+                battery.simulate(p)
+            }
+        default: break
+        }
+    }
+
+    // MARK: События
 
     func batteryChanged(sourceChanged: Bool) {
         if sourceChanged {
             engine.play(battery.onAC ? Effects.charging(fromLow: battery.percent <= 15) : Effects.unplugged)
         }
+        let p = battery.percent
         if battery.onAC {
-            last15 = nil; last10 = nil
+            announced = []
         } else {
-            let p = battery.percent, now = Date()
-            if p > 5 && p <= 10, last10.map({ now.timeIntervalSince($0) > 120 }) ?? true {
-                last10 = now; engine.play(Effects.battery10)
-            } else if p > 10 && p <= 15, last15.map({ now.timeIntervalSince($0) > 300 }) ?? true {
-                last15 = now; engine.play(Effects.battery15)
+            // если заряд снова поднялся выше порога (например, ненадолго подключали зарядку) — можно предупредить ещё раз
+            announced = announced.filter { p <= $0 + 2 }
+            if p > 5 && p <= 10 && !announced.contains(10) {
+                announced.formUnion([10, 15])
+                Log.write("Предупреждение: 10% (заряд \(p)%)")
+                engine.play(Effects.battery10)
+            } else if p > 10 && p <= 15 && !announced.contains(15) {
+                announced.insert(15)
+                Log.write("Предупреждение: 15% (заряд \(p)%)")
+                engine.play(Effects.battery15)
             }
         }
         refreshPersistent()
@@ -1051,6 +1370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .serious, .critical: heat = Effects.hot
         default: heat = nil
         }
+        if (was == nil) != (heat == nil) { Log.write("Нагрев: \(heat == nil ? "остыл" : "горячо")") }
         if let was, heat == nil { engine.play(Effects.cool(from: was.pal)) }
         refreshPersistent()
     }
@@ -1066,12 +1386,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func setupMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: "EdgeGlow")
+        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: appName)
         let menu = NSMenu()
-        let settings = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
+        let settings = NSMenuItem(title: L("Настройки…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        let demo = NSMenuItem(title: "Показать анимацию", action: nil, keyEquivalent: "")
+        let demo = NSMenuItem(title: L("Показать анимацию", "Show animation"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for (i, fx) in Effects.demo.enumerated() {
             let item = NSMenuItem(title: fx.title, action: #selector(playDemo(_:)), keyEquivalent: "")
@@ -1080,13 +1400,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         demo.submenu = sub
         menu.addItem(demo)
+
+        let debug = NSMenuItem(title: L("Отладка", "Debug"), action: nil, keyEquivalent: "")
+        let dsub = NSMenu()
+        for p in [15, 10, 5] {
+            let item = NSMenuItem(title: L("Проверить заряд \(p)%", "Simulate battery \(p)%"), action: #selector(simulateBattery(_:)), keyEquivalent: "")
+            item.target = self; item.tag = p
+            dsub.addItem(item)
+        }
+        dsub.addItem(.separator())
+        let log = NSMenuItem(title: L("Открыть журнал", "Open log"), action: #selector(openLog), keyEquivalent: "")
+        log.target = self
+        dsub.addItem(log)
+        debug.submenu = dsub
+        menu.addItem(debug)
+
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: L("Выйти", "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
     }
 
-    @objc func openSettings() { settingsWindow.show(engine: engine, focus: focus) }
+    @objc func openSettings() { settingsWindow.show(engine: engine) }
     @objc func playDemo(_ sender: NSMenuItem) { engine.play(Effects.demo[sender.tag], force: true) }
+    @objc func simulateBattery(_ sender: NSMenuItem) {
+        Log.write("Отладка: проверка заряда \(sender.tag)%")
+        announced = []
+        battery.simulate(sender.tag)
+    }
+    @objc func openLog() {
+        if !FileManager.default.fileExists(atPath: Log.url.path) { Log.write("Журнал создан") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSWorkspace.shared.open(Log.url) }
+    }
 }
 
 let app = NSApplication.shared
