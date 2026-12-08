@@ -32,7 +32,8 @@ enum RenderTest {
             (Effects.airpodsOn, 0.1), (Effects.airpodsOn, 0.45), (Effects.airpodsOn, 1.0), (Effects.airpodsOn, 1.6),
             (Effects.airpodsOn, 2.2), (Effects.charging(fromLow: true), 0.3), (Effects.charging(fromLow: true), 1.0),
             (Effects.charging(fromLow: true), 2.0), (Effects.battery15, 0.07), (Effects.focusOn, 1.6),
-            (Effects.hot, 1.5), (Effects.airpodsAway, 1.2),
+            (Effects.hot, 1.5), (Effects.notification(tint: (42, 171, 238)), 0.32),
+            (Effects.notification(tint: (42, 171, 238)), 0.9), (Effects.airpodsAway, 1.2),
         ]
         var tiles: [CGImage] = []
         for (i, (fx, t)) in frames.enumerated() {
@@ -42,13 +43,14 @@ enum RenderTest {
             cb.commit(); cb.waitUntilCompleted()
             let bg = (i == frames.count - 1) ? light : dark
             let img = composite(tex, w, h, bg)
-            if i == 1 || i == 6 || i == 8 { save(img, "full_\(fx.id)_\(t)\(big ? "_15" : "")") }
+            if i == 1 || i == 6 || i == 8 || i == 11 { save(img, "full_\(fx.id)_\(t)\(big ? "_15" : "")") }
             tiles.append(img)
             if i == 1 {
                 save(img.cropping(to: CGRect(x: 0, y: 0, width: 360, height: 360))!, "crop_corner")
                 save(img.cropping(to: CGRect(x: w / 2 - 300, y: 0, width: 600, height: 220))!, "crop_notch")
                 save(img.cropping(to: CGRect(x: 0, y: h / 2 - 300, width: 300, height: 600))!, "crop_left_ear")
             }
+            if i == 11 { save(img.cropping(to: CGRect(x: w - 700, y: 0, width: 700, height: 500))!, "crop_notification") }
             if i == 6 { save(img.cropping(to: CGRect(x: 0, y: h / 2, width: 300, height: 700))!, "crop_port") }
         }
         // общий лист 4×3 (уменьшено в 4 раза)

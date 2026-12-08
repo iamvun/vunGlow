@@ -22,6 +22,7 @@ vunGlow shows a living, Apple‑style glow along the edges of your screen. Color
 | Battery 15% / 10% / 5% | the whole edge presses once / twice / a calm heartbeat until you plug in |
 | Overheating | a quiet warm haze; a cool blue wash from the top when the Mac cools down |
 | Focus on / off | dusk from the top / morning from the bottom |
+| Notification | a tap at the top right, right when the banner lands — in the color of the app’s icon; a small tap for repeats |
 
 Six themes — Classic, Radiance, Aurora, Sunset, Neon, Pastel — or your own color for any event. Low battery and overheating always stay warm so you never miss them.
 
@@ -48,9 +49,15 @@ cd vunGlow
 ./build.sh
 ```
 
-## Focus (optional, one‑time setup)
+## Focus and notifications
 
-macOS has no public way for apps to see Focus, so vunGlow uses a Shortcuts automation:
+Both are detected automatically, without permissions:
+- **Focus** — vunGlow notices when macOS rewrites its Focus file and checks the Focus icon in the menu bar.
+  Keep **System Settings → Control Center → Focus** on **Show When Active** (the default).
+- **Notifications** — vunGlow watches the system log for the moment a banner is shown and which app sent it.
+  The notification text is hidden by macOS and never seen by vunGlow. Notifications silenced by Focus don't glow.
+
+If Focus doesn't trigger on your Mac, connect it with a Shortcuts automation instead:
 
 1. Open **Shortcuts → Automation → + → Focus**.
 2. Pick a Focus, choose **When Turning On**, set **Run Immediately**.
@@ -64,7 +71,7 @@ The same steps (with copy buttons) are in vunGlow's settings.
 | Link | What it does |
 |---|---|
 | `vunglow://focus/on`, `vunglow://focus/off` | Focus glow |
-| `vunglow://play/<effect>` | play any glow: `b15`, `b10`, `b5`, `chg`, `unplug`, `apOn`, `apOff`, `apAway`, `hot`, `cool`, `focusOn`, `focusOff` |
+| `vunglow://play/<effect>` | play any glow: `b15`, `b10`, `b5`, `chg`, `unplug`, `apOn`, `apOff`, `apAway`, `hot`, `cool`, `focusOn`, `focusOff`, `notif`, `notifRep` |
 | `vunglow://settings` | open settings |
 
 ## Settings
@@ -83,7 +90,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 
 ## Русский
 
-**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование. Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
+**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (цветом иконки приложения). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
 
 ### Установка
 
@@ -92,7 +99,11 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 3. При первом запуске macOS скажет, что не может проверить разработчика (приложение не нотаризовано).
    Откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз и нажмите **«Всё равно открыть»**.
 
-### Фокусирование (по желанию, один раз)
+### Фокусирование и уведомления
+
+Ловятся сами, без разрешений. Для Фокуса значок в «Пункт управления → Фокусирование» должен показываться «Когда активно» (так по умолчанию). Текст уведомлений vunGlow не видит — только момент показа баннера и приложение.
+
+Если Фокус не срабатывает, подключите его через «Команды»:
 
 1. «Команды» → «Автоматизация» → «+» → «Фокусирование».
 2. Выберите режим, «Когда включается», включите «Запускать сразу».

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
+- **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;
+  a small tap for repeats from the same app. No permissions; the notification text is never read.
+
 ## 0.2.0 — 2026-12-07
 - Renamed EdgeGlow → **vunGlow**. Settings are migrated automatically.
 - **No system permissions needed:**

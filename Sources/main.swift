@@ -7,6 +7,7 @@
 // Работает без системных разрешений:
 //  • батарея и зарядка — IOKit;
 //  • AirPods и наушники — CoreAudio (смена устройства вывода звука);
+//  • уведомления — момент показа баннера из системного журнала (log stream), цвет — по иконке приложения;
 //  • Фокус — по записи системного файла режимов (FSEvents) и значку Фокуса в настройках Пункта управления
 //    (запасные пути — ссылки vunglow://focus/on|off из «Команд» и файл режимов при Полном доступе к диску);
 //  • авто-яркость — по обоям и светлой/тёмной теме, без записи экрана.
@@ -141,7 +142,7 @@ func rgbToHex(_ c: RGB) -> String {
 
 // MARK: - Настройки (сохраняются между запусками)
 
-enum EventGroup: String, CaseIterable { case battery, charging, airpods, heat, focus }
+enum EventGroup: String, CaseIterable { case battery, charging, airpods, heat, focus, notify }
 
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -150,7 +151,7 @@ final class Settings: ObservableObject {
     static let defaults: [String: Any] = [
         "autoBrightness": true, "gain": 0.85, "satDark": 1.2, "thick": 1.0, "bloom": 0.8, "top": 0.55,
         "durationScale": 1.0, "press": true, "theme": Theme.radiance.rawValue,
-        "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true,
+        "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true, "on.notify": true,
         "focusLinked": false,
     ]
 
@@ -169,6 +170,7 @@ final class Settings: ObservableObject {
     @Published var onAirPods: Bool        { didSet { d.set(onAirPods, forKey: "on.airpods") } }
     @Published var onHeat: Bool           { didSet { d.set(onHeat, forKey: "on.heat") } }
     @Published var onFocus: Bool          { didSet { d.set(onFocus, forKey: "on.focus") } }
+    @Published var onNotify: Bool         { didSet { d.set(onNotify, forKey: "on.notify") } }
     /// Фокус уже приходил по ссылке из «Команд» — подсказку по настройке можно свернуть.
     @Published var focusLinked: Bool      { didSet { d.set(focusLinked, forKey: "focusLinked") } }
 
@@ -191,6 +193,7 @@ final class Settings: ObservableObject {
         onAirPods = d.bool(forKey: "on.airpods")
         onHeat = d.bool(forKey: "on.heat")
         onFocus = d.bool(forKey: "on.focus")
+        onNotify = d.bool(forKey: "on.notify")
         focusLinked = d.bool(forKey: "focusLinked")
     }
 
@@ -213,6 +216,7 @@ final class Settings: ObservableObject {
         case .airpods: return onAirPods
         case .heat: return onHeat
         case .focus: return onFocus
+        case .notify: return onNotify
         }
     }
 
@@ -240,11 +244,12 @@ struct Shape {
 
 /// Точки на контуре под пропорции экрана: 0 — середина низа, дальше через правый край, верх, левый край.
 struct Points {
-    let bot: Double, rm: Double, top: Double, lm: Double, port: Double
+    let bot: Double, rm: Double, top: Double, lm: Double, port: Double, banner: Double
     init(aspect asp: Double) {
         let A = asp / 2, B = 0.5, L = 4 * (A + B)
         bot = 0; rm = (A + B) / L; top = 0.5; lm = (3 * A + 3 * B) / L
         port = (3 * A + 3 * B + 0.3) / L          // порт зарядки: левый край, на 0.3 высоты ниже середины
+        banner = (A + 2 * B - 0.08) / L           // баннер уведомления: правый край, на 0.08 высоты ниже верха
     }
 }
 
@@ -260,6 +265,7 @@ struct Effect {
     var duration: Double                 // секунды при длительности ×1
     var loop = false                     // состояние (5%, перегрев), а не разовое событие
     var from: FromColor? = nil           // из какого цвета перетекает
+    var tint: RGB? = nil                 // цвет иконки приложения (уведомления)
     var shape: (Double, Points) -> Shape
 }
 
@@ -402,8 +408,41 @@ enum Effects {
         return s
     }
 
+    /// Уведомление: лёгкий отклик, когда баннер начинает выезжать, твёрдое «тук», когда он встаёт на место (~0.3 с).
+    static func notification(tint: RGB? = nil) -> Effect {
+        Effect(id: "notif", title: L("Уведомление", "Notification"), group: .notify, kind: .on, classic: Classic.blue,
+               duration: 2.2, tint: tint) { t, P in
+            var s = Shape()
+            s.c1 = P.banner
+            s.gather = 1
+            s.amp = env([(0, 0), (0.05, 0.7), (0.32, 1.3), (0.8, 0.9), (2.2, 0)], t)
+            s.thick = 0.95 + 0.3 * bump(t, 0.32, 0.12)
+            s.flow = 0.6 - 0.5 * seg(t, 0.3, 1.2)
+            s.spread = 0.025 + 0.16 * seg(t, 0.05, 1)
+            s.dent = 0.35 * sp(t - 0.02) + sp(t - 0.3)
+            s.dw = 0.04
+            return s
+        }
+    }
+    /// Повтор от того же приложения в пределах 10 с — только маленькое «тук».
+    static func notificationRepeat(tint: RGB? = nil) -> Effect {
+        Effect(id: "notifRep", title: L("Уведомление (повтор)", "Notification (repeat)"), group: .notify, kind: .on,
+               classic: Classic.blue, duration: 1.1, tint: tint) { t, P in
+            var s = Shape()
+            s.c1 = P.banner
+            s.gather = 1
+            s.amp = env([(0, 0), (0.05, 0.6), (0.28, 1), (1.1, 0)], t)
+            s.flow = 0.15
+            s.spread = 0.05
+            s.dent = 0.8 * sp(t - 0.26)
+            s.dw = 0.04
+            return s
+        }
+    }
+
     static let demo: [Effect] = [battery15, battery10, battery5, charging(fromLow: true), unplugged,
-                                 airpodsOn, airpodsOff, airpodsAway, hot, cool, focusOn, focusOff]
+                                 airpodsOn, airpodsOff, airpodsAway, hot, cool, focusOn, focusOff,
+                                 notification(), notificationRepeat()]
 
     static func byID(_ id: String) -> Effect? { demo.first { $0.id.lowercased() == id.lowercased() } }
 
@@ -415,6 +454,7 @@ enum Effects {
         case .airpods: return airpodsOn
         case .heat: return cool
         case .focus: return focusOn
+        case .notify: return notification(tint: AppTint.of("com.apple.mail"))
         }
     }
 
@@ -426,6 +466,7 @@ enum Effects {
         case .airpods: return airpodsOn
         case .heat: return hot
         case .focus: return focusOn
+        case .notify: return notification()
         }
     }
 }
@@ -442,6 +483,7 @@ enum Colors {
             default: return e.id == "cool" ? themed(e) : p      // «остыл» — не цвет нагрева
             }
         }
+        if let c = e.tint { return fromOne(c) }                  // уведомление — цветом иконки приложения
         return themed(e)
     }
 
@@ -471,6 +513,7 @@ enum Colors {
         let s = Settings.shared
         if s.customColor(g) != nil { return L("свой цвет", "custom color") }
         if g == .battery || g == .heat { return L("тревога · всегда тёплый", "alert · always warm") }
+        if g == .notify { return L("цвет иконки приложения", "app icon color") }
         if s.theme == .classic { return L("классический", "classic") }
         return L("из темы «\(s.theme.title)»", "from “\(s.theme.title)”")
     }
@@ -888,7 +931,7 @@ final class Engine {
         light = lt
 
         // на светлом фоне свет ярче и плотнее по цвету, иначе он теряется на белом
-        var amp = min(1.25, rawAmp * s.gain * (1 + 0.6 * lt))
+        var amp = min(run.fx.group == .notify ? 1.4 : 1.25, rawAmp * s.gain * (1 + 0.6 * lt))   // верх приглушён — уведомлению запас
         if run.fx.group == .battery { amp = max(amp, rawAmp * 0.75) }      // предупреждение должно быть видно
         let thick = sh.thick * s.thick
         let bloom = max(0.3, s.bloom)
@@ -1280,6 +1323,130 @@ final class FocusWatcher: ObservableObject {
     }
 }
 
+/// Уведомления macOS — без разрешений (DESIGN.md §4а). Системный журнал отмечает ровно момент показа баннера
+/// и приложение-отправителя; текст уведомления система скрывает (<private>), мы его и не видим.
+/// Скрытые Фокусом уведомления баннера не дают — и свечения нет.
+final class NotificationWatcher {
+    /// bundle id приложения, баннер которого только что показан.
+    var onBanner: ((String) -> Void)?
+    private var proc: Process?
+    private var buffer = Data()
+    private var restarts = 0
+    private var stopped = false
+
+    func start() {
+        stopped = false
+        // если прошлый запуск vunGlow был прерван (сбой, принудительный выход), его слежение осталось без хозяина — убираем
+        let clean = Process()
+        clean.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        clean.arguments = ["-P", "1", "-f", "log stream --style ndjson --predicate process == \"NotificationCenter\""]
+        try? clean.run(); clean.waitUntilExit()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        p.arguments = ["stream", "--style", "ndjson", "--predicate",
+                       "process == \"NotificationCenter\" AND eventMessage CONTAINS \"displaying as banner\""]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        out.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            guard !d.isEmpty else { return }
+            DispatchQueue.main.async { self?.consume(d) }
+        }
+        p.terminationHandler = { [weak self] _ in
+            out.fileHandleForReading.readabilityHandler = nil
+            DispatchQueue.main.async { self?.died() }
+        }
+        do {
+            try p.run()
+            proc = p
+            Log.write("Уведомления: слежу за баннерами")
+        } catch {
+            Log.write("Уведомления: не удалось запустить слежение (\(error.localizedDescription))")
+        }
+    }
+
+    func stop() { stopped = true; proc?.terminate(); proc = nil }
+
+    /// Процесс журнала завершился — перезапускаем с нарастающей паузой; после 5 неудач подряд сдаёмся.
+    private func died() {
+        proc = nil
+        guard !stopped else { return }
+        restarts += 1
+        guard restarts <= 5 else { Log.write("Уведомления: слежение не работает на этом Mac — выключаю"); return }
+        let delay = Double(restarts * restarts) * 2
+        Log.write("Уведомления: слежение остановилось, перезапуск через \(Int(delay)) с")
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.start() }
+    }
+
+    private func consume(_ d: Data) {
+        buffer.append(d)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            handle(line)
+        }
+        if buffer.count > 1 << 20 { buffer.removeAll() }       // защита от мусора без переводов строк
+    }
+
+    private func handle(_ line: Data) {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let msg = obj["eventMessage"] as? String, msg.contains("displaying as banner") else { return }
+        restarts = 0
+        // ... <NotificationRecord app:"com.example.App" ident:...> displaying as banner ...
+        guard let r = msg.range(of: "app:\"") else { return }
+        let rest = msg[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return }
+        let app = String(rest[..<end])
+        guard !app.isEmpty, app != Bundle.main.bundleIdentifier else { return }
+        onBanner?(app)
+    }
+}
+
+/// Главный насыщенный цвет иконки приложения (DESIGN.md §4а). nil — иконка серая, берём цвета темы.
+enum AppTint {
+    private static var cache: [String: RGB?] = [:]
+
+    static func of(_ bundleID: String) -> RGB? {
+        if let c = cache[bundleID] { return c }
+        let c = compute(bundleID)
+        cache[bundleID] = c
+        return c
+    }
+
+    private static func compute(_ id: String) -> RGB? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        let S = 32
+        guard let ctx = CGContext(data: nil, width: S, height: S, bitsPerComponent: 8, bytesPerRow: S * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        var rect = NSRect(x: 0, y: 0, width: S, height: S)
+        guard let cg = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: S, height: S))
+        guard let data = ctx.data else { return nil }
+        let px = data.bindMemory(to: UInt8.self, capacity: S * S * 4)
+        var r = 0.0, g = 0.0, b = 0.0, wsum = 0.0, count = 0, opaque = 0
+        for i in 0..<(S * S) {
+            let a = Double(px[i * 4 + 3]) / 255
+            guard a > 0.5 else { continue }
+            opaque += 1
+            let R = Double(px[i * 4]) / 255 / a, G = Double(px[i * 4 + 1]) / 255 / a, B = Double(px[i * 4 + 2]) / 255 / a
+            let mx = max(R, G, B), mn = min(R, G, B)
+            let sat = mx > 0 ? (mx - mn) / mx : 0
+            guard sat >= 0.25, mx >= 0.2 else { continue }
+            r += R * sat; g += G * sat; b += B * sat; wsum += sat; count += 1
+        }
+        guard opaque > 0, Double(count) >= 0.05 * Double(opaque), wsum > 0 else { return nil }
+        var c: RGB = (min(1, r / wsum) * 255, min(1, g / wsum) * 255, min(1, b / wsum) * 255)
+        // среднее «сереет» — возвращаем яркость главному каналу
+        let mx = max(c.r, c.g, c.b)
+        if mx > 0 && mx < 230 { let k = 230 / mx; c = (c.r * k, c.g * k, c.b * k) }
+        return c
+    }
+}
+
 // MARK: - Окно настроек (Liquid Glass на macOS 26, матовое стекло на старых)
 
 struct GlassCard: ViewModifier {
@@ -1590,6 +1757,7 @@ struct SettingsView: View {
                 EventRow(group: .airpods, title: "AirPods", icon: "airpods", on: $s.onAirPods) { play(.airpods) }
                 EventRow(group: .heat, title: L("Перегрев", "Overheating"), icon: "thermometer.medium", on: $s.onHeat) { play(.heat) }
                 EventRow(group: .focus, title: L("Фокусирование", "Focus"), icon: "moon.fill", on: $s.onFocus) { play(.focus) }
+                EventRow(group: .notify, title: L("Уведомления", "Notifications"), icon: "bell.badge.fill", on: $s.onNotify) { play(.notify) }
                 if !s.custom.isEmpty {
                     Button(L("Сбросить все цвета к теме", "Reset all colors to theme")) { s.custom = [:] }
                         .controlSize(.small)
@@ -1664,6 +1832,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let battery = Battery()
     let audio = AudioWatcher()
     let focus = FocusWatcher()
+    let notifications = NotificationWatcher()
+    private var lastBanner: (app: String, at: Date)?
     let settingsWindow = SettingsWindow()
     var statusItem: NSStatusItem!
     var heat: Effect? = nil
@@ -1671,6 +1841,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var quietUntil = Date().addingTimeInterval(3)   // тишина после запуска и пробуждения
     var activity: NSObjectProtocol?
     var bag = Set<AnyCancellable>()
+
+    func applicationWillTerminate(_ n: Notification) { notifications.stop() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         Log.write("— \(appName) \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") запущен —")
@@ -1695,6 +1867,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.engine.play(on ? Effects.focusOn : Effects.focusOff)
         }
         focus.start()
+        notifications.onBanner = { [weak self] app in
+            guard let self, Date() > self.quietUntil, Settings.shared.onNotify else { return }
+            self.banner(app)
+        }
+        notifications.start()
 
         NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.thermalChanged()
@@ -1749,11 +1926,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 announced = []
                 battery.simulate(p)
             }
+            // vunglow://debug/notify/ru.keepcoder.Telegram или vunglow://debug/notify/25D366 — как настоящее уведомление
+            if parts.count == 2, parts[0] == "notify" {
+                Log.write("Отладка: уведомление \(parts[1])")
+                banner(parts[1], tint: hexToRGB(parts[1]))
+            }
         default: break
         }
     }
 
     // MARK: События
+
+    /// Баннер уведомления: полное «тук» или короткий повтор (то же приложение < 10 с), цветом иконки приложения.
+    func banner(_ app: String, tint: RGB? = nil) {
+        let again = lastBanner.map { $0.app == app && Date().timeIntervalSince($0.at) < 10 } ?? false
+        lastBanner = (app, Date())
+        let tint = tint ?? AppTint.of(app)
+        Log.write("Уведомление: \(app)\(again ? " (повтор)" : "")")
+        engine.play(again ? Effects.notificationRepeat(tint: tint) : Effects.notification(tint: tint), force: true)
+    }
 
     func batteryChanged(sourceChanged: Bool) {
         if sourceChanged {
