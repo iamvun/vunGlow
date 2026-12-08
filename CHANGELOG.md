@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-08
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
 - **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;
   a small tap for repeats from the same app. No permissions; the notification text is never read.
@@ -8,6 +8,9 @@
 - AirPods moving to iPhone is detected even when the Mac is silent; returning to the Mac shows the connect glow.
   “Moved to iPhone” drifts two lights down the sides to the bottom; putting them in the case pulls the light into the ears.
 - Every glow fades in softly (no flash at the start); a new event fades the previous one out instead of cutting it.
+- Fixes: putting AirPods in the case right after they return to the Mac now shows the disconnect glow;
+  iPhone app colors are retried later if the Mac was offline (instead of falling back to theme colors forever).
+- Idle: 0% CPU, ~15 MB memory.
 
 ## 0.2.0 — 2026-12-07
 - Renamed EdgeGlow → **vunGlow**. Settings are migrated automatically.

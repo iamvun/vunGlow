@@ -1197,15 +1197,19 @@ final class AudioWatcher {
     /// Последнее «владение» из журнала — для подтверждения через 0.8 с.
     private var owned: Bool?
     private var lastEmit = Date.distantPast
+    private var lastKind: Change?
     /// Наушники сейчас «у Mac» (подключены и звук идёт сюда). Нужен, чтобы уход на iPhone показать один раз,
     /// а не на каждое новое видео на телефоне.
     private var withMac = false
 
     /// Одно физическое событие видно по нескольким признакам (вывод звука, владение) — показываем один раз.
-    private func emit(_ c: Change, _ why: String) {
+    /// sure — точный признак (наушники появились/пропали в выводе звука): он перекрывает недавний показ,
+    /// если тот был другим (например, «вернулись» по владению, а через 3 с их убрали в кейс).
+    private func emit(_ c: Change, _ why: String, sure: Bool = false) {
         withMac = (c == .connected)
-        guard Date().timeIntervalSince(lastEmit) > 8 else { Log.write("Звук: \(why) — уже показано"); return }
-        lastEmit = Date()
+        let recent = Date().timeIntervalSince(lastEmit) <= 8
+        guard !recent || (sure && c != lastKind) else { Log.write("Звук: \(why) — уже показано"); return }
+        lastEmit = Date(); lastKind = c
         Log.write("Звук: \(why)")
         onChange?(c)
     }
@@ -1249,7 +1253,7 @@ final class AudioWatcher {
         currentIsBT = AudioWatcher.isBluetooth(now)
         Log.write("Звук: вывод → «\(AudioWatcher.name(now))»\(currentIsBT ? " (Bluetooth)" : "")")
         if currentIsBT {
-            emit(.connected, "Bluetooth-наушники подключены")
+            emit(.connected, "Bluetooth-наушники подключены", sure: true)
         } else if prevBT {
             // Наушники остались в системе — звук просто ушёл (на iPhone или выбрали другой вывод).
             // Пропали из системы — их отключили или убрали в кейс.
@@ -1262,7 +1266,7 @@ final class AudioWatcher {
                 let away = still || ear == true
                 if !still { self.owned = nil }        // наушники отключены — прежнее «владение» больше не в счёт
                 self.emit(away ? .away : .disconnected, "Bluetooth-наушники \(away ? "ушли на другое устройство" : "отключены")"
-                          + " (в системе: \(still ? "да" : "нет"), в ушах: \(ear.map { $0 ? "да" : "нет" } ?? "?"))")
+                          + " (в системе: \(still ? "да" : "нет"), в ушах: \(ear.map { $0 ? "да" : "нет" } ?? "?"))", sure: true)
             }
         }
     }
@@ -1426,6 +1430,7 @@ final class SystemLogWatcher {
     private var proc: Process?
     private var buffer = Data()
     private var restarts = 0
+    private var startedAt = Date()
     private var stopped = false
 
     func start() {
@@ -1453,6 +1458,7 @@ final class SystemLogWatcher {
         do {
             try p.run()
             proc = p
+            startedAt = Date()
             Log.write("Системный журнал: слежу за баннерами уведомлений и AirPods")
         } catch {
             Log.write("Системный журнал: не удалось запустить слежение (\(error.localizedDescription))")
@@ -1465,6 +1471,7 @@ final class SystemLogWatcher {
     private func died() {
         proc = nil
         guard !stopped else { return }
+        if Date().timeIntervalSince(startedAt) > 60 { restarts = 0 }   // долго работал (например, до сна) — это не «сбой подряд»
         restarts += 1
         guard restarts <= 5 else { Log.write("Системный журнал: слежение не работает на этом Mac — выключаю (уведомления не ловятся)"); return }
         let delay = Double(restarts * restarts) * 2
@@ -1539,7 +1546,11 @@ enum AppTint {
               let q = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(q)&country=\(country)") else { return }
         URLSession.shared.dataTask(with: url) { data, _, _ in
-            let art = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            guard let data else {                      // нет сети — не запоминаем «серый», спросим при следующем уведомлении
+                DispatchQueue.main.async { loading.remove(id); Log.write("Цвет \(id): App Store недоступен, попробую позже") }
+                return
+            }
+            let art = Optional(data).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { ($0["results"] as? [[String: Any]])?.first }
                 .flatMap { ($0["artworkUrl100"] ?? $0["artworkUrl60"]) as? String }
                 .flatMap(URL.init(string:))
@@ -1551,7 +1562,8 @@ enum AppTint {
                 return
             }
             URLSession.shared.dataTask(with: art) { img, _, _ in
-                let c = img.flatMap { NSImage(data: $0) }.flatMap { im -> RGB? in
+                guard let img else { DispatchQueue.main.async { loading.remove(id) }; return }   // картинка не скачалась — позже
+                let c = Optional(img).flatMap { NSImage(data: $0) }.flatMap { im -> RGB? in
                     var r = NSRect(x: 0, y: 0, width: 32, height: 32)
                     return im.cgImage(forProposedRect: &r, context: nil, hints: nil).flatMap(dominant)
                 }
