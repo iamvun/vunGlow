@@ -6,6 +6,8 @@
 - iPhone app colors are fetched the moment the notification arrives (before the banner); if the App Store answers later,
   the glow flows from theme colors into the app’s colors mid-animation instead of waiting for the next notification.
 
+- Fix: window screenshots (⌘⇧4 then Space, or ⌘⇧5 → Window) work again — the glow window now leaves the screen when idle.
+
 ## 0.3.0 — 2026-12-08
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
 - **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;

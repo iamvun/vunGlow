@@ -1073,10 +1073,12 @@ final class Overlay: NSObject {
         metal.maximumDrawableCount = 2
         metal.backgroundColor = .clear
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.win.orderFrontRegardless()
+            guard let self, self.link != nil else { return }
+            self.win.orderFrontRegardless()
         }
         screenChanged()
-        win.orderFrontRegardless()
+        // в простое окна на экране нет вовсе: иначе невидимое окно во весь экран перехватывает
+        // «снимок окна» (⌘⇧4 + пробел, ⌘⇧5 → «Окно») и мешает выбору окон другим программам
     }
 
     func screenChanged() {
@@ -1130,6 +1132,7 @@ final class Overlay: NSObject {
         let sec = CACurrentMediaTime() - wokeAt
         if sec > 0.5 { Log.write(String(format: "Свечение: %d кадров за %.1f с (%.0f к/с)", frames, sec, Double(frames) / sec)) }
         metal.drawableSize = CGSize(width: 8, height: 8)
+        win.orderOut(nil)                             // свечения нет — окно убираем с экрана
     }
 
     @objc private func step() {
