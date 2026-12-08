@@ -7,8 +7,8 @@
 // Работает без системных разрешений:
 //  • батарея и зарядка — IOKit;
 //  • AirPods и наушники — CoreAudio (смена устройства вывода звука);
-//  • Фокус — ссылка vunglow://focus/on|off из автоматизации «Команд»
-//    (запасной путь — файл режимов, если у приложения есть Полный доступ к диску);
+//  • Фокус — по записи системного файла режимов (FSEvents) и значку Фокуса в настройках Пункта управления
+//    (запасные пути — ссылки vunglow://focus/on|off из «Команд» и файл режимов при Полном доступе к диску);
 //  • авто-яркость — по обоям и светлой/тёмной теме, без записи экрана.
 
 import AppKit
@@ -1181,55 +1181,102 @@ final class AudioWatcher {
     }
 }
 
-/// Фокусирование (в т.ч. «Сон», «Не беспокоить»). Основной путь — ссылки vunglow://focus/on|off
-/// из автоматизации «Команд» (разрешений не нужно). Запасной — системный файл активных режимов:
-/// читается, только если у приложения уже есть «Полный доступ к диску».
+/// Фокусирование (в т.ч. «Сон», «Не беспокоить») — автоматически и без разрешений:
+///  • в момент включения/выключения macOS переписывает ~/Library/DoNotDisturb/DB/Assertions.json —
+///    о самом факте записи сообщает FSEvents (читать файл не нужно, доступ к диску не нужен);
+///  • вкл. или выкл. — по ключу «NSStatusItem VisibleCC FocusModes» в настройках Пункта управления:
+///    он = 1, пока Фокус включён (если значок Фокуса показывается «Когда активно» — так по умолчанию).
+///    При включении ключ появляется сразу, при выключении пропадает с задержкой ~6 с.
+/// Запасные пути: ссылки vunglow://focus/on|off из «Команд» и чтение файла, если есть Полный доступ к диску.
 final class FocusWatcher: ObservableObject {
     @Published private(set) var fileAccessible = false
     var onChange: ((Bool) -> Void)?
     private var last: Bool?
-    private var lastStamp: Date?
-    private var timer: Timer?
-    private let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
+    private var stream: FSEventStreamRef?
+    private var debounce: DispatchWorkItem?
+    private var verify: DispatchWorkItem?
+    private let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/DoNotDisturb/DB")
+    private var path: String { (dir as NSString).appendingPathComponent("Assertions.json") }
 
     func start() {
-        poll()
-        schedule()
+        last = readFile() ?? iconShown()
+        Log.write("Фокус: слежу без разрешений, сейчас \(last == true ? "вкл" : "выкл")\(fileAccessible ? " (файл доступен)" : "")")
+        watch()
     }
 
-    /// Есть доступ — проверяем раз в секунду (дёшево: только дата изменения файла); нет — раз в минуту.
-    private func schedule() {
-        timer?.invalidate()
-        let t = Timer(timeInterval: fileAccessible ? 1 : 60, repeats: true) { [weak self] _ in self?.poll() }
-        t.tolerance = fileAccessible ? 0.3 : 10
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    /// Пришло из ссылки vunglow://focus/on|off.
+    /// Пришло из ссылки vunglow://focus/on|off или вычислено по событию.
     func set(_ on: Bool, source: String) {
         Log.write("Фокус: \(on ? "вкл" : "выкл") (\(source))")
         if last != on { onChange?(on) }
         last = on
     }
 
-    func poll() {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-        let stamp = attrs?[.modificationDate] as? Date
-        if stamp != nil && stamp == lastStamp { return }
-        let was = fileAccessible
+    private func watch() {
+        var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                       retain: nil, release: nil, copyDescription: nil)
+        let cb: FSEventStreamCallback = { _, info, n, paths, _, _ in
+            guard let info else { return }
+            let me = Unmanaged<FocusWatcher>.fromOpaque(info).takeUnretainedValue()
+            let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+            if list.prefix(n).contains(where: { $0.hasSuffix("Assertions.json") }) { me.changed() }
+        }
+        let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
+        guard let s = FSEventStreamCreate(nil, cb, &ctx, [dir] as CFArray,
+                                          FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.05, flags) else {
+            Log.write("Фокус: не удалось следить за папкой режимов"); return
+        }
+        FSEventStreamSetDispatchQueue(s, .main)
+        FSEventStreamStart(s)
+        stream = s
+    }
+
+    /// Одно переключение даёт несколько записей подряд — ждём, пока утихнет.
+    private func changed() {
+        debounce?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.decide(retry: true) }
+        debounce = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    private func decide(retry: Bool) {
+        if let on = readFile() { if last != on { set(on, source: "файл") }; return }
+        if last != true {
+            // было выключено: включение видно по ключу сразу (иногда — через долю секунды)
+            if iconShown() { set(true, source: "система") }
+            else if retry { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.decide(retry: false) } }
+        } else {
+            // было включено: ключ пропадает с опозданием, поэтому запись файла = выключение
+            set(false, source: "система")
+            verify?.cancel()
+            let w = DispatchWorkItem { [weak self] in
+                // ключ так и не пропал — это была смена одного режима на другой, Фокус всё ещё включён
+                guard let self, self.last == false, self.iconShown() else { return }
+                Log.write("Фокус: всё ещё вкл (сменился режим)")
+                self.last = true
+            }
+            verify = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: w)
+        }
+    }
+
+    /// Значок Фокуса показан в строке меню = Фокус включён.
+    private func iconShown() -> Bool {
+        let app = "com.apple.controlcenter" as CFString
+        CFPreferencesAppSynchronize(app)
+        let v = CFPreferencesCopyAppValue("NSStatusItem VisibleCC FocusModes" as CFString, app)
+        return ((v as? NSNumber)?.intValue ?? 0) != 0
+    }
+
+    /// Точное состояние из файла — только если у приложения есть Полный доступ к диску.
+    private func readFile() -> Bool? {
         guard let data = FileManager.default.contents(atPath: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            if was { fileAccessible = false; schedule() }
-            return
+            if fileAccessible { fileAccessible = false }
+            return nil
         }
-        lastStamp = stamp
-        if !was { fileAccessible = true; schedule() }
+        if !fileAccessible { fileAccessible = true }
         let first = (json["data"] as? [[String: Any]])?.first
-        let records = first?["storeAssertionRecords"] as? [Any] ?? []
-        let on = !records.isEmpty
-        if last == nil { last = on; return }            // первое чтение — просто запоминаем
-        if last != on { set(on, source: "файл") }
+        return !((first?["storeAssertionRecords"] as? [Any]) ?? []).isEmpty
     }
 }
 
@@ -1403,10 +1450,8 @@ struct FocusSetup: View {
         VStack(alignment: .leading, spacing: 8) {
             Button { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: s.focusLinked ? "checkmark.circle.fill" : "moon.circle")
-                        .foregroundStyle(s.focusLinked ? Color.green : Color.secondary)
-                    Text(s.focusLinked ? L("Фокус подключён через «Команды»", "Focus is connected via Shortcuts")
-                                       : L("Как подключить Фокус (без разрешений)", "Set up Focus (no permissions needed)"))
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green)
+                    Text(L("Фокус ловится сам. Если не срабатывает…", "Focus is detected automatically. Not working?"))
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
@@ -1418,6 +1463,11 @@ struct FocusSetup: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Значок Фокуса в строке меню должен показываться «Когда активно»: Системные настройки → Пункт управления → Фокусирование. Так стоит по умолчанию.",
+                           "The Focus icon must be set to show “When Active”: System Settings → Control Center → Focus. That is the default."))
+                    Text(L("Или подключите через «Команды» — так тоже работает, без разрешений:",
+                           "Or connect it via Shortcuts — also works without permissions:"))
+                        .foregroundStyle(.secondary)
                     Text(L("1. Откройте «Команды» → «Автоматизация» → «+» → «Фокусирование».\n2. Выберите режим и «Когда включается», включите «Запускать сразу».\n3. Действие «Открыть URL» с этой ссылкой:",
                            "1. Open Shortcuts → Automation → + → Focus.\n2. Pick a Focus, choose “When Turning On” and set “Run Immediately”.\n3. Add the “Open URLs” action with this link:"))
                     linkRow("vunglow://focus/on")
