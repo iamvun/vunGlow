@@ -1060,7 +1060,9 @@ final class Overlay: NSObject {
         win.isReleasedWhenClosed = false
         win.animationBehavior = .none
         win.canHide = false                           // не прятать свечение вместе с приложением (после ссылок из «Команд»)
+        win.setAccessibilityElement(false)            // VoiceOver не должен натыкаться на пустое окно во весь экран
         let v = GlowView(frame: NSRect(origin: .zero, size: frame.size))
+        v.setAccessibilityElement(false)
         v.wantsLayer = true
         v.autoresizingMask = [.width, .height]
         win.contentView = v
