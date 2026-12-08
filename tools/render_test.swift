@@ -10,6 +10,7 @@ enum RenderTest {
     static func run() {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         if CommandLine.arguments.dropFirst().first == "ui" { renderSettings(); return }
+        if CommandLine.arguments.dropFirst().first == "strips" { renderStrips(); return }
         guard let r = GlowRenderer() else { print("Metal недоступен"); exit(1) }
         // экран MacBook Air 13" с вырезом; scale 2 — как на настоящем Retina
         // по умолчанию — Air 13"; VUNGLOW_SCREEN=15 — Air 15" (1710×1112 pt)
@@ -64,6 +65,69 @@ enum RenderTest {
         }
         save(ctx.makeImage()!, "sheet_\(theme.rawValue)\(big ? "_15" : "")")
         print("ok → \(out.path)")
+    }
+
+    /// Раскадровка: каждое событие — ряд из 8 кадров от начала до конца (экран 13", в половину разрешения).
+    /// tools/render_test.sh strips [id …]  → build/render/strip_<id>.png
+    static func renderStrips() {
+        guard let r = GlowRenderer() else { print("Metal недоступен"); exit(1) }
+        let W: CGFloat = 1470, H: CGFloat = 956
+        let geo = ScreenGeometry(size: CGSize(width: W, height: H), scale: 0.5,
+                                 notch: CGRect(x: (W - 186) / 2, y: 0, width: 186, height: 32))
+        let engine = Engine(headless: true)
+        let w = Int(W * 0.5), h = Int(H * 0.5)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: GlowRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]; desc.storageMode = .shared
+        let tex = r.device.makeTexture(descriptor: desc)!
+        let only = Set(CommandLine.arguments.dropFirst(2))
+        var list = Effects.demo + [Effects.charging(fromLow: false)]
+        list[3].id = "chgLow"
+        for fx in list where only.isEmpty || only.contains(fx.id) {
+            let n = 8, D = fx.duration
+            let ctx = CGContext(data: nil, width: w * 4 + 30, height: h * 2 + 10, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(gray: 0.5, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w * 4 + 30, height: h * 2 + 10))
+            for i in 0..<n {
+                let t = [0.04, 0.1, 0.2, 0.35, D * 0.4, D * 0.6, D * 0.8, D * 0.95][i]   // начало подробно — ищем вспышки
+                guard let u = engine.uniformsAt(fx, t: t, geo: geo) else { continue }
+                let cb = r.queue.makeCommandBuffer()!
+                r.encode(u, into: tex, on: cb); cb.commit(); cb.waitUntilCompleted()
+                let img = composite(tex, w, h, (12, 16, 32))
+                profile(tex, w, h, t)
+                ctx.draw(img, in: CGRect(x: (i % 4) * (w + 10), y: (1 - i / 4) * (h + 10), width: w, height: h))
+            }
+            save(ctx.makeImage()!, "strip_\(fx.id)")
+            print("strip \(fx.id) \(D) s")
+        }
+    }
+
+    /// Яркость у края по 24 точкам контура (с середины низа против часовой: правый край вверх, верх, левый вниз), 0–9.
+    static func profile(_ tex: MTLTexture, _ w: Int, _ h: Int, _ t: Double) {
+        var src = [UInt8](repeating: 0, count: w * h * 4)
+        src.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
+        func a(_ x: Int, _ y: Int) -> Int {            // максимум альфы в полосе 6 px у края
+            var m = 0
+            for k in 1...6 {
+                let xx = x == 0 ? k : (x == w - 1 ? w - 1 - k : x), yy = y == 0 ? k + 1 : (y == h - 1 ? h - 1 - k : y)
+                let px = min(w - 1, max(0, xx)), py = min(h - 1, max(0, yy))
+                m = max(m, Int(src[(py * w + px) * 4 + 3]))
+            }
+            return m
+        }
+        let P = 2.0 * Double(w + h)
+        var line = ""
+        for i in 0..<24 {
+            var d = Double(i) / 24 * P  // от середины низа
+            var x = 0, y = 0
+            if d < Double(w) / 2 { x = w / 2 + Int(d); y = h - 1 }
+            else if (d - Double(w) / 2) < Double(h) { d -= Double(w) / 2; x = w - 1; y = h - 1 - Int(d) }
+            else if (d - Double(w) / 2 - Double(h)) < Double(w) { d -= Double(w) / 2 + Double(h); x = w - 1 - Int(d); y = 0 }
+            else if (d - 1.5 * Double(w) - Double(h)) < Double(h) { d -= 1.5 * Double(w) + Double(h); x = 0; y = Int(d) }
+            else { d -= 1.5 * Double(w) + 2 * Double(h); x = Int(d); y = h - 1 }
+            line += String(min(9, a(x, y) * 10 / 256))
+            if i % 6 == 5 { line += " " }
+        }
+        print(String(format: "  t=%.2f  ", t) + line)
     }
 
     /// Накладываем свечение (premultiplied) на однотонный фон — как это делает система.

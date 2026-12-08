@@ -56,6 +56,8 @@ Both are detected automatically, without permissions:
   Keep **System Settings → Control Center → Focus** on **Show When Active** (the default).
 - **Notifications** — vunGlow watches the system log for the moment a banner is shown and which app sent it.
   The notification text is hidden by macOS and never seen by vunGlow. Notifications silenced by Focus don't glow.
+  iPhone notifications (shown on your Mac) glow too. To color them like the iPhone app, vunGlow looks up the app's icon
+  in the App Store once — only the public app ID is sent — and remembers the color.
 
 If Focus doesn't trigger on your Mac, connect it with a Shortcuts automation instead:
 
@@ -101,7 +103,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 
 ### Фокусирование и уведомления
 
-Ловятся сами, без разрешений. Для Фокуса значок в «Пункт управления → Фокусирование» должен показываться «Когда активно» (так по умолчанию). Текст уведомлений vunGlow не видит — только момент показа баннера и приложение.
+Ловятся сами, без разрешений. Для Фокуса значок в «Пункт управления → Фокусирование» должен показываться «Когда активно» (так по умолчанию). Текст уведомлений vunGlow не видит — только момент показа баннера и приложение. Уведомления с iPhone тоже светятся; чтобы взять цвет иконки iPhone-приложения, vunGlow один раз запрашивает её в App Store (отправляется только публичный идентификатор приложения) и запоминает цвет.
 
 Если Фокус не срабатывает, подключите его через «Команды»:
 

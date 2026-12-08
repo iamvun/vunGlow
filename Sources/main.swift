@@ -153,6 +153,7 @@ final class Settings: ObservableObject {
         "durationScale": 1.0, "press": true, "theme": Theme.radiance.rawValue,
         "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true, "on.notify": true,
         "focusLinked": false,
+        "notifyDelay": 0.05,
     ]
 
     @Published var autoBrightness: Bool   { didSet { d.set(autoBrightness, forKey: "autoBrightness") } }
@@ -287,25 +288,30 @@ enum Effects {
     static let airpodsOff = Effect(id: "apOff", title: L("AirPods отключены", "AirPods disconnected"), group: .airpods, kind: .off,
                                    classic: Classic.grey, duration: 2.6) { t, P in
         var s = Shape()
+        // свет сразу у ушей (без вспышки по кругу), стягивается в точку и тает
         s.c1 = P.lm; s.c2 = P.rm
-        s.amp = env([(0, 0), (0.06, 0.7), (0.4, 0.65), (2.6, 0)], t)
+        s.amp = env([(0, 0), (0.12, 0.7), (0.45, 0.65), (2.6, 0)], t)
         s.thick = 1 - 0.3 * seg(t, 0.3, 2.6)
         s.flow = 0.6
-        s.gather = seg(t, 0.05, 0.5)
-        s.spread = 0.3 - 0.27 * seg(t, 0.2, 2)
+        s.gather = 1
+        s.spread = 0.14 - 0.11 * seg(t, 0.15, 1.8)
         s.dent = 0.6 * sp(t - 0.04)
         return s
     }
     static let airpodsAway = Effect(id: "apAway", title: L("AirPods ушли на другое устройство", "AirPods moved to another device"),
                                     group: .airpods, kind: .away, classic: Classic.away, duration: 2.8) { t, P in
         var s = Shape()
-        s.c1 = P.bot
-        s.amp = env([(0, 0), (0.06, 0.6), (0.5, 0.6), (2.8, 0)], t)
-        s.thick = 1 - 0.3 * seg(t, 0.3, 2.8)
-        s.flow = 0.7
-        s.gather = seg(t, 0.05, 0.6)
-        s.spread = 0.35 - 0.31 * seg(t, 0.2, 2.2)
-        s.dent = 0.5 * sp(t - 1.9)
+        // два огонька от ушей стекают по бокам вниз, сходятся в середине низа («к телефону на столе»),
+        // там мягкое нажатие — и гаснут. Никакой вспышки по всему контуру.
+        let k = seg(t, 0.1, 1.45)
+        s.c1 = P.rm * (1 - k)                    // правое ухо → середина низа
+        s.c2 = P.lm + (1 - P.lm) * k             // левое ухо → середина низа (1 ≡ 0)
+        s.amp = env([(0, 0), (0.18, 0.6), (1.5, 0.65), (1.75, 0.55), (2.8, 0)], t)
+        s.thick = 1 - 0.25 * seg(t, 1.5, 2.8)
+        s.flow = 0.5
+        s.gather = 1
+        s.spread = 0.07 - 0.03 * seg(t, 1.4, 2.4)
+        s.dent = 0.5 * sp(t - 1.45)
         return s
     }
     static func charging(fromLow: Bool) -> Effect {
@@ -313,7 +319,7 @@ enum Effects {
                duration: 2.8, from: fromLow ? .battery : nil) { t, P in
             var s = Shape()
             s.c1 = P.port
-            s.amp = env([(0, 0), (0.06, 0.95), (0.35, 0.8), (1.4, 0.85), (2.8, 0)], t)
+            s.amp = env([(0, 0), (0.2, 0.8), (0.4, 0.75), (1.4, 0.85), (2.8, 0)], t)
             s.thick = 0.85 + 0.2 * seg(t, 0.1, 1.4)
             s.flow = 1 - 0.85 * seg(t, 0.6, 1.5)
             s.gather = 1
@@ -327,19 +333,20 @@ enum Effects {
     static let unplugged = Effect(id: "unplug", title: L("Зарядка отключена", "Unplugged"), group: .charging, kind: .off,
                                   classic: Classic.silver, duration: 2.6) { t, P in
         var s = Shape()
+        // свет сразу у порта (без вспышки по кругу) и втягивается в него, как вытянутый кабель
         s.c1 = P.port
-        s.amp = env([(0, 0), (0.06, 0.75), (0.4, 0.7), (2.6, 0)], t)
+        s.amp = env([(0, 0), (0.1, 0.75), (0.4, 0.7), (2.6, 0)], t)
         s.thick = 1 - 0.3 * seg(t, 0.3, 2.6)
         s.flow = 0.6
-        s.gather = seg(t, 0.05, 0.4)
-        s.spread = 0.5 - 0.47 * seg(t, 0.2, 2.2)
+        s.gather = 1
+        s.spread = 0.2 - 0.17 * seg(t, 0.1, 2)
         s.dent = 0.6 * sp(t - 0.02)
         return s
     }
     static let battery15 = Effect(id: "b15", title: L("Батарея 15%", "Battery 15%"), group: .battery, kind: .alarm,
                                   classic: Classic.red, duration: 2.8) { t, _ in
         var s = Shape()
-        s.amp = env([(0, 0), (0.06, 1), (0.6, 0.7), (1.1, 1), (2.8, 0)], t)
+        s.amp = env([(0, 0), (0.22, 0.8), (0.6, 0.65), (1.1, 0.95), (2.8, 0)], t)
         s.thick = 1 + 0.2 * bump(t, 1.1, 0.3)
         s.flow = 0.2
         s.dent = 0.55 * sp(t - 0.02) + 0.35 * sp(t - 1)
@@ -348,16 +355,16 @@ enum Effects {
     static let battery10 = Effect(id: "b10", title: L("Батарея 10%", "Battery 10%"), group: .battery, kind: .alarm,
                                   classic: Classic.red, duration: 3.2) { t, _ in
         var s = Shape()
-        s.amp = env([(0, 0), (0.06, 1), (0.55, 0.65), (0.95, 1), (1.4, 0.65), (1.8, 1), (3.2, 0)], t)
+        s.amp = env([(0, 0), (0.22, 0.8), (0.55, 0.6), (0.95, 0.9), (1.4, 0.6), (1.8, 0.9), (3.2, 0)], t)
         s.flow = 0.2
         s.dent = 0.55 * sp(t - 0.02) + 0.4 * sp(t - 0.88) + 0.4 * sp(t - 1.73)
         return s
     }
     static let battery5 = Effect(id: "b5", title: L("Батарея 5%", "Battery 5%"), group: .battery, kind: .alarm,
                                  classic: Classic.red, duration: 1.9, loop: true) { t, _ in
-        let b = bump(t, 0.22, 0.09) + 0.7 * bump(t, 0.5, 0.09)
+        let b = bump(t, 0.24, 0.12) + 0.7 * bump(t, 0.56, 0.12)     // удары мягче: без вспышки всем контуром
         var s = Shape()
-        s.amp = 0.2 + 0.7 * b
+        s.amp = 0.2 + 0.55 * b
         s.flow = 0.15
         s.dent = 0.5 * sp(t - 0.16) + 0.35 * sp(t - 0.44)
         return s
@@ -374,7 +381,10 @@ enum Effects {
     static let cool = Effect(id: "cool", title: L("Остыл", "Cooled down"), group: .heat, kind: .on, classic: Classic.blue,
                              duration: 2.6, from: .heat) { t, P in
         var s = Shape()
+        // нажатие в середине верха, оттуда свет стекает по бокам вниз (а не загорается весь контур разом)
         s.c1 = P.top
+        s.gather = 1
+        s.spread = 0.04 + 0.5 * seg(t, 0.05, 1.5)
         s.amp = env([(0, 0), (0.06, 0.85), (1.4, 0.7), (2.6, 0)], t)
         s.thick = 1.05 - 0.25 * seg(t, 0.2, 1.8)
         s.flow = 0.8 - 0.65 * seg(t, 0.4, 1.4)
@@ -810,6 +820,8 @@ final class Engine {
 
     private struct Run { var fx: Effect; var start: Double }
     private var oneOff: Run?                    // разовое событие (или показ из меню)
+    private var next: Effect?                   // пришло новое, пока играло старое: старое гаснет за 0.18 с, потом новое
+    private var handoff: Double?
     private var persistent: Run?                // состояние: батарея 5%, перегрев
     private var persistentFadeStart: Double?
     private var looping = false                 // крутим эталон по кругу, пока тянут ползунок
@@ -819,6 +831,13 @@ final class Engine {
     private var frame: UInt32 = 0
 
     static let response = 0.15                  // отклик не растягивается ползунком «Длительность»
+    /// Мягкое появление любого события: яркость нарастает за 0.35 с по плавной кривой (без вспышки),
+    /// общая длительность не меняется — сдвигается только самый пик.
+    static let attackTime = 0.35
+    static func attack(_ t: Double) -> Double {
+        let x = min(1, max(0, t / attackTime))
+        return x * x * x * (x * (6 * x - 15) + 10)
+    }
 
     init(headless: Bool = false) { if !headless { overlay = Overlay(engine: self) } }
 
@@ -843,7 +862,13 @@ final class Engine {
     func play(_ fx: Effect, force: Bool = false) {
         guard force || Settings.shared.isOn(fx.group) else { return }
         backdrop.refresh()
-        oneOff = Run(fx: fx, start: CACurrentMediaTime())
+        let now = CACurrentMediaTime()
+        if oneOff != nil && overlay != nil {           // мягкая передача вместо обрыва (в проверке кадров — сразу)
+            next = fx
+            if handoff == nil { handoff = now }
+        } else {
+            oneOff = Run(fx: fx, start: now)
+        }
         overlay?.wake()
     }
 
@@ -885,6 +910,18 @@ final class Engine {
             }
         }
 
+        // новое событие ждёт, пока старое мягко погаснет
+        var handFade = 1.0
+        if let h = handoff {
+            let ht = now - h
+            if ht >= 0.18 || oneOff == nil {
+                if let fx = next { oneOff = Run(fx: fx, start: now) }
+                next = nil; handoff = nil
+            } else {
+                handFade = 1 - seg(ht, 0, 0.18)
+            }
+        }
+
         var fade = 1.0
         let run: Run
         let tl: Double
@@ -895,15 +932,16 @@ final class Engine {
                 let D = length(r.fx)
                 tl = local(t.truncatingRemainder(dividingBy: D))
                 let total = demoLength(r.fx)
-                fade = ss(t / 0.25) * (1 - seg(t, total - 1, total))
+                fade = Engine.attack(t) * (1 - seg(t, total - 1, total))
             } else {
                 tl = local(t)
+                fade = Engine.attack(t)
             }
         } else if let r = persistent {
             run = r
             let t = now - r.start
             tl = local(t.truncatingRemainder(dividingBy: length(r.fx)))
-            fade = ss(t / 0.25)
+            fade = Engine.attack(t)
             if let f = persistentFadeStart {
                 let ft = now - f
                 if ft > 1 { persistent = nil; persistentFadeStart = nil; return nil }
@@ -918,7 +956,7 @@ final class Engine {
 
         let s = Settings.shared
         var sh = run.fx.shape(tl, Points(aspect: geo.aspect))
-        let rawAmp = sh.amp * fade
+        let rawAmp = sh.amp * fade * handFade
         if !s.press { sh.dent = 0 }
         if reduceMotion {
             sh.flow = 0; sh.dent = 0; sh.gather = 0; sh.crest = 0
@@ -1154,10 +1192,48 @@ final class AudioWatcher {
     var onChange: ((Change) -> Void)?
     private var current: AudioDeviceID = 0
     private var currentIsBT = false
+    /// В ушах ли AirPods (из системного журнала); nil — не знаем (не AirPods или журнал недоступен).
+    var inEar: (value: Bool, at: Date)?
+    /// Последнее «владение» из журнала — для подтверждения через 0.8 с.
+    private var owned: Bool?
+    private var lastEmit = Date.distantPast
+    /// Наушники сейчас «у Mac» (подключены и звук идёт сюда). Нужен, чтобы уход на iPhone показать один раз,
+    /// а не на каждое новое видео на телефоне.
+    private var withMac = false
+
+    /// Одно физическое событие видно по нескольким признакам (вывод звука, владение) — показываем один раз.
+    private func emit(_ c: Change, _ why: String) {
+        withMac = (c == .connected)
+        guard Date().timeIntervalSince(lastEmit) > 8 else { Log.write("Звук: \(why) — уже показано"); return }
+        lastEmit = Date()
+        Log.write("Звук: \(why)")
+        onChange?(c)
+    }
+
+    /// Из журнала: владение наушниками. yes→no — их забрало другое устройство, хотя Mac остался подключён
+    /// (вывод звука при этом не меняется — «Moved to iPhone»). no→yes — вернулись на Mac.
+    /// Ждём 0.8 с: при подключении система на миг пишет «no», потом «yes».
+    func ownership(_ v: Bool) {
+        owned = v
+        guard v != withMac else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.owned == v, v != self.withMac else { return }
+            self.emit(v ? .connected : .away, v ? "AirPods вернулись на этот Mac" : "AirPods ушли на другое устройство (владение)")
+        }
+    }
+
+    /// iPhone заиграл в AirPods. Если наушники были у Mac и в ушах — значит, они ушли к телефону
+    /// (так бывает, когда на Mac ничего не играет: «владения» у Mac нет, и вывод звука не меняется).
+    func otherPlaying() {
+        let ear = inEar.flatMap { Date().timeIntervalSince($0.at) < 3600 ? $0.value : nil }
+        guard withMac, currentIsBT, ear != false else { return }
+        emit(.away, "AirPods ушли на другое устройство (там началось воспроизведение)")
+    }
 
     func start() {
         current = AudioWatcher.defaultOutput()
         currentIsBT = AudioWatcher.isBluetooth(current)
+        withMac = currentIsBT
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                               mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main) { [weak self] _, _ in
@@ -1173,14 +1249,20 @@ final class AudioWatcher {
         currentIsBT = AudioWatcher.isBluetooth(now)
         Log.write("Звук: вывод → «\(AudioWatcher.name(now))»\(currentIsBT ? " (Bluetooth)" : "")")
         if currentIsBT {
-            onChange?(.connected)
+            emit(.connected, "Bluetooth-наушники подключены")
         } else if prevBT {
             // Наушники остались в системе — звук просто ушёл (на iPhone или выбрали другой вывод).
             // Пропали из системы — их отключили или убрали в кейс.
+            // Но AirPods при переходе на iPhone тоже пропадают из системы — тогда смотрим, были ли они в ушах:
+            // в ушах → ушли на другое устройство; в кейсе или сняты → отключены.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self else { return }
                 let still = AudioWatcher.devices().contains(prev)
-                Log.write("Звук: Bluetooth-наушники \(still ? "ушли на другое устройство" : "отключены")")
-                self?.onChange?(still ? .away : .disconnected)
+                let ear = self.inEar.flatMap { Date().timeIntervalSince($0.at) < 3600 ? $0.value : nil }
+                let away = still || ear == true
+                if !still { self.owned = nil }        // наушники отключены — прежнее «владение» больше не в счёт
+                self.emit(away ? .away : .disconnected, "Bluetooth-наушники \(away ? "ушли на другое устройство" : "отключены")"
+                          + " (в системе: \(still ? "да" : "нет"), в ушах: \(ear.map { $0 ? "да" : "нет" } ?? "?"))")
             }
         }
     }
@@ -1323,12 +1405,24 @@ final class FocusWatcher: ObservableObject {
     }
 }
 
-/// Уведомления macOS — без разрешений (DESIGN.md §4а). Системный журнал отмечает ровно момент показа баннера
-/// и приложение-отправителя; текст уведомления система скрывает (<private>), мы его и не видим.
-/// Скрытые Фокусом уведомления баннера не дают — и свечения нет.
-final class NotificationWatcher {
+/// Системный журнал — без разрешений, один процесс `log stream` с узким фильтром (фильтрует сам logd):
+///  • уведомления (DESIGN.md §4а): ровно момент показа баннера и приложение-отправитель;
+///    текст уведомления система скрывает (<private>), мы его и не видим. Скрытые Фокусом баннера не дают — и свечения нет;
+///  • AirPods: в ушах они или в кейсе. Отличает «ушли на iPhone» (были в ушах) от «убрали в кейс» —
+///    в обоих случаях macOS убирает наушники из системы, по списку устройств это не различить.
+final class SystemLogWatcher {
     /// bundle id приложения, баннер которого только что показан.
     var onBanner: ((String) -> Void)?
+    /// true — наушники в ушах (хотя бы один), false — в кейсе или сняты.
+    var onInEar: ((Bool) -> Void)?
+    /// «Владение» AirPods у этого Mac: false — их забрал iPhone/iPad (Mac остаётся подключён, звук уходит туда).
+    var onOwnership: ((Bool) -> Void)?
+    /// Другое устройство (iPhone) начало воспроизведение в AirPods — когда Mac молчит, наушники уходят к нему.
+    var onOtherPlaying: (() -> Void)?
+    static let predicate = "(process == \"NotificationCenter\" AND eventMessage CONTAINS \"displaying as banner\") OR "
+        + "(process == \"audioaccessoryd\" AND (eventMessage CONTAINS \"CONNECTED STATE shows inEar\" OR "
+        + "(eventMessage CONTAINS \"TipiTableEvent: Wx\" AND eventMessage CONTAINS \"IsMe yes\") OR "
+        + "(eventMessage CONTAINS \"nearbyTipiScore2\" AND eventMessage CONTAINS \"-> Max\")))"
     private var proc: Process?
     private var buffer = Data()
     private var restarts = 0
@@ -1339,12 +1433,11 @@ final class NotificationWatcher {
         // если прошлый запуск vunGlow был прерван (сбой, принудительный выход), его слежение осталось без хозяина — убираем
         let clean = Process()
         clean.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        clean.arguments = ["-P", "1", "-f", "log stream --style ndjson --predicate process == \"NotificationCenter\""]
+        clean.arguments = ["-P", "1", "-f", "log stream --style ndjson --predicate .*displaying as banner"]
         try? clean.run(); clean.waitUntilExit()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-        p.arguments = ["stream", "--style", "ndjson", "--predicate",
-                       "process == \"NotificationCenter\" AND eventMessage CONTAINS \"displaying as banner\""]
+        p.arguments = ["stream", "--style", "ndjson", "--predicate", SystemLogWatcher.predicate]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -1360,9 +1453,9 @@ final class NotificationWatcher {
         do {
             try p.run()
             proc = p
-            Log.write("Уведомления: слежу за баннерами")
+            Log.write("Системный журнал: слежу за баннерами уведомлений и AirPods")
         } catch {
-            Log.write("Уведомления: не удалось запустить слежение (\(error.localizedDescription))")
+            Log.write("Системный журнал: не удалось запустить слежение (\(error.localizedDescription))")
         }
     }
 
@@ -1373,9 +1466,9 @@ final class NotificationWatcher {
         proc = nil
         guard !stopped else { return }
         restarts += 1
-        guard restarts <= 5 else { Log.write("Уведомления: слежение не работает на этом Mac — выключаю"); return }
+        guard restarts <= 5 else { Log.write("Системный журнал: слежение не работает на этом Mac — выключаю (уведомления не ловятся)"); return }
         let delay = Double(restarts * restarts) * 2
-        Log.write("Уведомления: слежение остановилось, перезапуск через \(Int(delay)) с")
+        Log.write("Системный журнал: слежение остановилось, перезапуск через \(Int(delay)) с")
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.start() }
     }
 
@@ -1391,13 +1484,26 @@ final class NotificationWatcher {
 
     private func handle(_ line: Data) {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let msg = obj["eventMessage"] as? String, msg.contains("displaying as banner") else { return }
+              let msg = obj["eventMessage"] as? String else { return }
         restarts = 0
-        // ... <NotificationRecord app:"com.example.App" ident:...> displaying as banner ...
-        guard let r = msg.range(of: "app:\"") else { return }
-        let rest = msg[r.upperBound...]
-        guard let end = rest.firstIndex(of: "\"") else { return }
-        let app = String(rest[..<end])
+        // ... SmartRouting CONNECTED STATE shows inEar: yes for device … primary:InEar secondary:InCase
+        if msg.contains("CONNECTED STATE shows inEar") { onInEar?(msg.contains("inEar: yes")); return }
+        // ... TipiTableEvent: Wx … TipiDevice <этот Mac> Conn Connected … IsMe yes LastPlay yes Ownership no …
+        if msg.contains("TipiTableEvent: Wx"), msg.contains("IsMe yes"), msg.contains("Conn Connected") {
+            if msg.contains("Ownership yes") { onOwnership?(true) } else if msg.contains("Ownership no") { onOwnership?(false) }
+            return
+        }
+        // ... Setting nearbyTipiScore2 <адрес> Idle -> Max  (другое устройство заиграло в AirPods)
+        if msg.contains("nearbyTipiScore2") { if msg.contains("-> Max") { onOtherPlaying?() }; return }
+        guard msg.contains("displaying as banner") else { return }
+        // Mac:    [com.example.App:978785AD][record: <NotificationRecord app:"com.example.App" …>] displaying as banner …
+        // iPhone: [ru.tele2.selfcare:E4C088EF][record: nil] displaying as banner …   (уведомления с телефона)
+        var app = ""
+        if msg.hasPrefix("["), let colon = msg.firstIndex(of: ":"), let close = msg.firstIndex(of: "]"), colon < close {
+            app = String(msg[msg.index(after: msg.startIndex)..<colon])
+        } else if let r = msg.range(of: "app:\""), let end = msg[r.upperBound...].firstIndex(of: "\"") {
+            app = String(msg[r.upperBound..<end])
+        }
         guard !app.isEmpty, app != Bundle.main.bundleIdentifier else { return }
         onBanner?(app)
     }
@@ -1405,24 +1511,69 @@ final class NotificationWatcher {
 
 /// Главный насыщенный цвет иконки приложения (DESIGN.md §4а). nil — иконка серая, берём цвета темы.
 enum AppTint {
-    private static var cache: [String: RGB?] = [:]
+    /// bundle id → "#RRGGBB" или "-" (иконка серая / не нашли). Хранится между запусками.
+    private static var cache: [String: String] = UserDefaults.standard.dictionary(forKey: "appTintCache") as? [String: String] ?? [:]
+    private static var loading: Set<String> = []
 
-    static func of(_ bundleID: String) -> RGB? {
-        if let c = cache[bundleID] { return c }
-        let c = compute(bundleID)
-        cache[bundleID] = c
+    /// Цвет, если он уже известен: приложение на этом Mac — сразу по иконке, приложение с iPhone — из кэша.
+    static func of(_ id: String) -> RGB? {
+        if let v = cache[id] { return hexToRGB(v) }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        var rect = NSRect(x: 0, y: 0, width: 32, height: 32)
+        let c = NSWorkspace.shared.icon(forFile: url.path).cgImage(forProposedRect: &rect, context: nil, hints: nil).flatMap(dominant)
+        remember(id, c)
         return c
     }
 
-    private static func compute(_ id: String) -> RGB? {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
+    /// Приложения нет на этом Mac (уведомление с iPhone) — один раз узнаём иконку в App Store по bundle id.
+    /// В запросе только публичный идентификатор приложения; ответ запоминается навсегда.
+    static func prefetch(_ id: String) {
+        guard cache[id] == nil, !loading.contains(id), NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) == nil else { return }
+        loading.insert(id)
+        let region = Locale.current.region?.identifier.lowercased() ?? "us"
+        lookup(id, countries: Array(Set([region, "us"])).sorted { a, _ in a == region })
+    }
+
+    private static func lookup(_ id: String, countries: [String]) {
+        guard let country = countries.first,
+              let q = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(q)&country=\(country)") else { return }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let art = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                .flatMap { ($0["results"] as? [[String: Any]])?.first }
+                .flatMap { ($0["artworkUrl100"] ?? $0["artworkUrl60"]) as? String }
+                .flatMap(URL.init(string:))
+            guard let art else {
+                DispatchQueue.main.async {
+                    if countries.count > 1 { lookup(id, countries: Array(countries.dropFirst())) }
+                    else { loading.remove(id); remember(id, nil); Log.write("Цвет \(id): в App Store не нашёлся") }
+                }
+                return
+            }
+            URLSession.shared.dataTask(with: art) { img, _, _ in
+                let c = img.flatMap { NSImage(data: $0) }.flatMap { im -> RGB? in
+                    var r = NSRect(x: 0, y: 0, width: 32, height: 32)
+                    return im.cgImage(forProposedRect: &r, context: nil, hints: nil).flatMap(dominant)
+                }
+                DispatchQueue.main.async {
+                    loading.remove(id); remember(id, c)
+                    Log.write("Цвет \(id): \(c.map(rgbToHex) ?? "серый — цвета темы") (App Store)")
+                }
+            }.resume()
+        }.resume()
+    }
+
+    private static func remember(_ id: String, _ c: RGB?) {
+        cache[id] = c.map(rgbToHex) ?? "-"
+        UserDefaults.standard.set(cache, forKey: "appTintCache")
+    }
+
+    /// Главный насыщенный цвет картинки (DESIGN.md §4а). nil — картинка серая, берём цвета темы.
+    private static func dominant(_ cg: CGImage) -> RGB? {
         let S = 32
         guard let ctx = CGContext(data: nil, width: S, height: S, bitsPerComponent: 8, bytesPerRow: S * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        var rect = NSRect(x: 0, y: 0, width: S, height: S)
-        guard let cg = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: S, height: S))
         guard let data = ctx.data else { return nil }
@@ -1440,8 +1591,7 @@ enum AppTint {
         }
         guard opaque > 0, Double(count) >= 0.05 * Double(opaque), wsum > 0 else { return nil }
         var c: RGB = (min(1, r / wsum) * 255, min(1, g / wsum) * 255, min(1, b / wsum) * 255)
-        // среднее «сереет» — возвращаем яркость главному каналу
-        let mx = max(c.r, c.g, c.b)
+        let mx = max(c.r, c.g, c.b)                 // среднее «сереет» — возвращаем яркость главному каналу
         if mx > 0 && mx < 230 { let k = 230 / mx; c = (c.r * k, c.g * k, c.b * k) }
         return c
     }
@@ -1832,7 +1982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let battery = Battery()
     let audio = AudioWatcher()
     let focus = FocusWatcher()
-    let notifications = NotificationWatcher()
+    let notifications = SystemLogWatcher()
     private var lastBanner: (app: String, at: Date)?
     let settingsWindow = SettingsWindow()
     var statusItem: NSStatusItem!
@@ -1871,6 +2021,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, Date() > self.quietUntil, Settings.shared.onNotify else { return }
             self.banner(app)
         }
+        notifications.onInEar = { [weak self] v in
+            guard let self, self.audio.inEar?.value != v else { self?.audio.inEar?.at = Date(); return }
+            Log.write("AirPods: \(v ? "в ушах" : "в кейсе или сняты")")
+            self.audio.inEar = (v, Date())
+        }
+        notifications.onOwnership = { [weak self] v in self?.audio.ownership(v) }
+        notifications.onOtherPlaying = { [weak self] in self?.audio.otherPlaying() }
         notifications.start()
 
         NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1929,7 +2086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // vunglow://debug/notify/ru.keepcoder.Telegram или vunglow://debug/notify/25D366 — как настоящее уведомление
             if parts.count == 2, parts[0] == "notify" {
                 Log.write("Отладка: уведомление \(parts[1])")
-                banner(parts[1], tint: hexToRGB(parts[1]))
+                banner(parts[1], tint: hexToRGB(parts[1]), delay: 0)
             }
         default: break
         }
@@ -1938,12 +2095,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: События
 
     /// Баннер уведомления: полное «тук» или короткий повтор (то же приложение < 10 с), цветом иконки приложения.
-    func banner(_ app: String, tint: RGB? = nil) {
+    /// delay — системный журнал отмечает баннер чуть раньше, чем он начинает выезжать: ждём, чтобы «тук»
+    /// совпал с моментом, когда баннер встаёт на место. Подстраивается: defaults write com.iamvun.vunglow notifyDelay 0.05
+    func banner(_ app: String, tint: RGB? = nil, delay: Double? = nil) {
         let again = lastBanner.map { $0.app == app && Date().timeIntervalSince($0.at) < 10 } ?? false
         lastBanner = (app, Date())
-        let tint = tint ?? AppTint.of(app)
-        Log.write("Уведомление: \(app)\(again ? " (повтор)" : "")")
-        engine.play(again ? Effects.notificationRepeat(tint: tint) : Effects.notification(tint: tint), force: true)
+        if tint == nil { AppTint.prefetch(app) }       // приложение с iPhone — цвет иконки из App Store (пока ждём)
+        let wait = delay ?? UserDefaults.standard.double(forKey: "notifyDelay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
+            let tint = tint ?? AppTint.of(app)
+            Log.write("Уведомление: \(app)\(again ? " (повтор)" : "")\(tint == nil ? " · цвета темы" : "")")
+            self?.engine.play(again ? Effects.notificationRepeat(tint: tint) : Effects.notification(tint: tint), force: true)
+        }
     }
 
     func batteryChanged(sourceChanged: Bool) {
