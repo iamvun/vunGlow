@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **Notifications glow in all the colors of the app’s icon** — up to four, plus white and a deep black
+  (Gmail: red, blue, green, yellow; Telegram: blue and white; Bybit: orange, white, black). Every app gets its own look.
+- iPhone app colors are fetched the moment the notification arrives (before the banner); if the App Store answers later,
+  the glow flows from theme colors into the app’s colors mid-animation instead of waiting for the next notification.
+
 ## 0.3.0 — 2026-12-08
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
 - **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;

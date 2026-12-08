@@ -11,6 +11,7 @@ enum RenderTest {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         if CommandLine.arguments.dropFirst().first == "ui" { renderSettings(); return }
         if CommandLine.arguments.dropFirst().first == "strips" { renderStrips(); return }
+        if CommandLine.arguments.dropFirst().first == "notify" { renderNotify(); return }
         guard let r = GlowRenderer() else { print("Metal недоступен"); exit(1) }
         // экран MacBook Air 13" с вырезом; scale 2 — как на настоящем Retina
         // по умолчанию — Air 13"; VUNGLOW_SCREEN=15 — Air 15" (1710×1112 pt)
@@ -33,8 +34,8 @@ enum RenderTest {
             (Effects.airpodsOn, 0.1), (Effects.airpodsOn, 0.45), (Effects.airpodsOn, 1.0), (Effects.airpodsOn, 1.6),
             (Effects.airpodsOn, 2.2), (Effects.charging(fromLow: true), 0.3), (Effects.charging(fromLow: true), 1.0),
             (Effects.charging(fromLow: true), 2.0), (Effects.battery15, 0.07), (Effects.focusOn, 1.6),
-            (Effects.hot, 1.5), (Effects.notification(tint: (42, 171, 238)), 0.32),
-            (Effects.notification(tint: (42, 171, 238)), 0.9), (Effects.airpodsAway, 1.2),
+            (Effects.hot, 1.5), (Effects.notification(tint: fromOne((42, 171, 238))), 0.32),
+            (Effects.notification(tint: fromOne((42, 171, 238))), 0.9), (Effects.airpodsAway, 1.2),
         ]
         var tiles: [CGImage] = []
         for (i, (fx, t)) in frames.enumerated() {
@@ -68,6 +69,43 @@ enum RenderTest {
     }
 
     /// Раскадровка: каждое событие — ряд из 8 кадров от начала до конца (экран 13", в половину разрешения).
+    /// tools/render_test.sh notify → build/render/notify_sheet.png: уведомления цветами иконок (тёмный и светлый фон)
+    static func renderNotify() {
+        guard let r = GlowRenderer() else { return }
+        let W: CGFloat = 1470, H: CGFloat = 956
+        let geo = ScreenGeometry(size: CGSize(width: W, height: H), scale: 1, notch: CGRect(x: (W - 186) / 2, y: 0, width: 186, height: 32))
+        let engine = Engine(headless: true)
+        let w = Int(W), h = Int(H)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: GlowRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]; desc.storageMode = .shared
+        let tex = r.device.makeTexture(descriptor: desc)!
+        let apps: [(String, [String])] = [
+            ("Gmail", ["E65248", "25E694", "2F9DE6", "E69F1F"]), ("Bybit", ["E6912B", "F0F3FA", "000000"]),
+            ("Telegram", ["0EABE6", "F0F3FA"]), ("WhatsApp", ["04E65C", "F0F3FA"]), ("Instagram", ["E68315", "F0F3FA", "E60F8F", "CF14E6"]),
+            ("ChatGPT", ["F0F3FA", "000000"]), ("YouTube", ["E60430", "F0F3FA"]), ("TikTok", ["E62F53", "F0F3FA", "2FE6E2", "000000"]),
+        ]
+        let cw = 560, ch = 330
+        var tiles: [CGImage] = []
+        for bg in [(12.0, 16.0, 32.0), (232.0, 237.0, 245.0)] {
+            for (name, hx) in apps {
+                let pal = AppTint.palette(hx.compactMap(hexToRGB))
+                guard let u = engine.uniformsAt(Effects.notification(tint: pal), t: 0.9, geo: geo) else { continue }
+                let cb = r.queue.makeCommandBuffer()!
+                r.encode(u, into: tex, on: cb); cb.commit(); cb.waitUntilCompleted()
+                tiles.append(composite(tex, w, h, bg).cropping(to: CGRect(x: w - cw, y: 0, width: cw, height: ch))!)
+                if ["Gmail", "Bybit", "ChatGPT"].contains(name) { save(tiles.last!, "notify_\(name)_\(bg.0 < 100 ? "dark" : "light")") }
+            }
+        }
+        let cols = apps.count, ctx = CGContext(data: nil, width: cw / 2 * cols, height: ch / 2 * 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .high
+        for (i, t) in tiles.enumerated() {
+            ctx.draw(t, in: CGRect(x: (i % cols) * cw / 2, y: (1 - i / cols) * ch / 2, width: cw / 2, height: ch / 2))
+        }
+        save(ctx.makeImage()!, "notify_sheet")
+        print("ok notify: " + apps.map(\.0).joined(separator: ", "))
+    }
+
     /// tools/render_test.sh strips [id …]  → build/render/strip_<id>.png
     static func renderStrips() {
         guard let r = GlowRenderer() else { print("Metal недоступен"); exit(1) }

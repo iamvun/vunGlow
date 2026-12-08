@@ -238,6 +238,7 @@ struct Shape {
     var gather = 0.0, spread = 1.0      // свет собран у точек ↔ на всём контуре
     var cf = 2.0, crest = 0.0           // фронт смены цвета и его светящийся край
     var dent = 0.0, dw = 0.045          // «нажатие» и его ширина
+    var pf = 4.0                        // сколько раз палитра проходит по контуру (уведомление — все цвета у угла)
 }
 
 /// Точки на контуре под пропорции экрана: 0 — середина низа, дальше через правый край, верх, левый край.
@@ -263,7 +264,8 @@ struct Effect {
     var duration: Double                 // секунды при длительности ×1
     var loop = false                     // состояние (5%, перегрев), а не разовое событие
     var from: FromColor? = nil           // из какого цвета перетекает
-    var tint: RGB? = nil                 // цвет иконки приложения (уведомления)
+    var tint: Pal4? = nil                // цвета иконки приложения (уведомления)
+    var app: String? = nil               // от какого приложения: цвета могут прийти посреди анимации
     var shape: (Double, Points) -> Shape
 }
 
@@ -416,9 +418,9 @@ enum Effects {
     }
 
     /// Уведомление: лёгкий отклик, когда баннер начинает выезжать, твёрдое «тук», когда он встаёт на место (~0.3 с).
-    static func notification(tint: RGB? = nil) -> Effect {
+    static func notification(tint: Pal4? = nil, app: String? = nil) -> Effect {
         Effect(id: "notif", title: L("Уведомление", "Notification"), group: .notify, kind: .on, classic: Classic.blue,
-               duration: 2.2, tint: tint) { t, P in
+               duration: 2.2, tint: tint, app: app) { t, P in
             var s = Shape()
             s.c1 = P.banner
             s.gather = 1
@@ -428,13 +430,14 @@ enum Effects {
             s.spread = 0.025 + 0.16 * seg(t, 0.05, 1)
             s.dent = 0.35 * sp(t - 0.02) + sp(t - 0.3)
             s.dw = 0.04
+            s.pf = 13
             return s
         }
     }
     /// Повтор от того же приложения в пределах 10 с — только маленькое «тук».
-    static func notificationRepeat(tint: RGB? = nil) -> Effect {
+    static func notificationRepeat(tint: Pal4? = nil, app: String? = nil) -> Effect {
         Effect(id: "notifRep", title: L("Уведомление (повтор)", "Notification (repeat)"), group: .notify, kind: .on,
-               classic: Classic.blue, duration: 1.1, tint: tint) { t, P in
+               classic: Classic.blue, duration: 1.1, tint: tint, app: app) { t, P in
             var s = Shape()
             s.c1 = P.banner
             s.gather = 1
@@ -443,6 +446,7 @@ enum Effects {
             s.spread = 0.05
             s.dent = 0.8 * sp(t - 0.26)
             s.dw = 0.04
+            s.pf = 13
             return s
         }
     }
@@ -490,7 +494,7 @@ enum Colors {
             default: return e.id == "cool" ? themed(e) : p      // «остыл» — не цвет нагрева
             }
         }
-        if let c = e.tint { return fromOne(c) }                  // уведомление — цветом иконки приложения
+        if let p = e.tint { return p }                           // уведомление — цветами иконки приложения
         return themed(e)
     }
 
@@ -624,7 +628,7 @@ struct GlowUniforms {
     var sat: Float = 1.2, bloom: Float = 0.8, c1: Float = -1, c2: Float = -1
     var gather: Float = 0, spread: Float = 1, cf: Float = 2, crest: Float = 0
     var dent: Float = 0, dw: Float = 0.045, corner: Float = 0.0125, top: Float = 0.55
-    var dmax: Float = 0.2, nx0: Float = 0, nx1: Float = 0, ny: Float = 9
+    var dmax: Float = 0.2, nx0: Float = 0, nx1: Float = 0, ny: Float = 9, pf: Float = 4
     var a: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
     var b: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
 }
@@ -635,7 +639,7 @@ using namespace metal;
 
 struct U {
     float Rx, Ry, ph, seed, amp, thick, wob, shim, sat, bloom, c1, c2, gather, spread, cf, crest,
-          dent, dw, corner, top, dmax, nx0, nx1, ny;
+          dent, dw, corner, top, dmax, nx0, nx1, ny, pf;
     float4 a[4];
     float4 b[4];
 };
@@ -722,7 +726,7 @@ fragment half4 glowFragment(VO in [[stage_in]], constant U &u [[buffer(0)]]) {
     I *= lit * u.amp;
     I *= 1.0 - smoothstep(u.dmax * 0.6, u.dmax, d);            // к границе расчёта свет сходит в ноль плавно, без кромки
 
-    float x = s * 4.0 + (n1 - 0.5) * 1.6 + u.ph * 0.045;
+    float x = s * u.pf + (n1 - 0.5) * 1.6 + u.ph * 0.045;
     float3 ca = pal(u.a, x), cb = pal(u.b, x);
     float k = 1.0 - smoothstep(u.cf - 0.05, u.cf + 0.05, dd);
     float3 col = mix(ca, cb, k);
@@ -732,7 +736,9 @@ fragment half4 glowFragment(VO in [[stage_in]], constant U &u [[buffer(0)]]) {
     // треугольный дизеринг ±1.5/255 (как у прежних масок) — без ступенек в мягком хвосте ореола на тёмном
     uint2 sd = uint2(in.pos.xy) + uint2(uint(u.seed) * 7919u, uint(u.seed) * 104729u);
     float tri = hashu(sd) + hashu(sd + uint2(1913u, 7333u)) - 1.0;
-    float a0 = clamp(I, 0.0, 1.0);
+    // чёрный цвет (иконки Bybit, TikTok…) — настоящая тень: тёмному свету даём плотность почти вдвое, иначе он выглядит серым
+    float deep = 1.0 - smoothstep(0.02, 0.2, max(col.r, max(col.g, col.b)));
+    float a0 = clamp(I * (1.0 + 0.9 * deep), 0.0, 1.0);
     float al = a0 > 0.0008 ? clamp(a0 + tri * 1.5 / 255.0, 0.0, 1.0) : 0.0;
     return half4(half3(col * al), half(al));
 }
@@ -815,7 +821,7 @@ final class Engine {
     let backdrop = Backdrop()
     private(set) var overlay: Overlay!
 
-    private struct Run { var fx: Effect; var start: Double }
+    private struct Run { var fx: Effect; var start: Double; var tintAt: Double? = nil; var tintFrom: Pal4? = nil }
     private var oneOff: Run?                    // разовое событие (или показ из меню)
     private var next: Effect?                   // пришло новое, пока играло старое: старое гаснет за 0.18 с, потом новое
     private var handoff: Double?
@@ -980,13 +986,22 @@ final class Engine {
         u.c1 = Float(sh.c1); u.c2 = Float(sh.c2)
         u.gather = Float(sh.gather); u.spread = Float(sh.spread)
         u.cf = Float(sh.cf); u.crest = Float(sh.crest)
-        u.dent = Float(sh.dent); u.dw = Float(sh.dw)
+        u.dent = Float(sh.dent); u.dw = Float(sh.dw); u.pf = Float(sh.pf)
         u.top = Float(s.top)
         // дальше этого расстояния от края свет < 1/1000 — такие пиксели шейдер пропускает
         let W = 0.012 * thick * (1 + max(sh.dent, 0)) * (1 + sh.wob * 0.7)
         u.dmax = Float(max(4 * W, 14 * W * bloom) + 0.004)
 
-        let to = Colors.of(run.fx)
+        var to = Colors.of(run.fx)
+        // цвета иконки приложения пришли посреди анимации (App Store ответил) — плавно перетекаем в них за 0.5 с
+        if run.fx.tint == nil, let id = run.fx.app, let p = AppTint.cached(id), oneOff?.start == run.start {
+            oneOff?.fx.tint = p; oneOff?.tintAt = now; oneOff?.tintFrom = to
+            Log.write("Цвет \(id): подхвачен на лету")
+        }
+        if let r = oneOff, r.start == run.start, let at = r.tintAt, let was = r.tintFrom {
+            let k = seg(now - at, 0, 0.5)
+            to = (0..<4).map { mixRGB(was[$0], Colors.of(r.fx)[$0], k) }
+        }
         let from = run.fx.from == nil ? to : Colors.from(run.fx)
         let depth = 1 - 0.22 * lt                                     // «глубина» цвета на светлом
         func v(_ c: RGB) -> SIMD4<Float> { SIMD4(Float(c.r / 255 * depth), Float(c.g / 255 * depth), Float(c.b / 255 * depth), 1) }
@@ -1419,7 +1434,10 @@ final class SystemLogWatcher {
     var onOwnership: ((Bool) -> Void)?
     /// Другое устройство (iPhone) начало воспроизведение в AirPods — когда Mac молчит, наушники уходят к нему.
     var onOtherPlaying: (() -> Void)?
+    /// Уведомление только что пришло (обычно за 0.05–3 с до баннера) — успеваем узнать цвета иконки.
+    var onIncoming: ((String) -> Void)?
     static let predicate = "(process == \"NotificationCenter\" AND eventMessage CONTAINS \"displaying as banner\") OR "
+        + "(process == \"usernotificationsd\" AND eventMessage CONTAINS \"Saving notification\" AND eventMessage CONTAINS \"shouldPresentAlert: YES\") OR "
         + "(process == \"audioaccessoryd\" AND (eventMessage CONTAINS \"CONNECTED STATE shows inEar\" OR "
         + "(eventMessage CONTAINS \"TipiTableEvent: Wx\" AND eventMessage CONTAINS \"IsMe yes\") OR "
         + "(eventMessage CONTAINS \"nearbyTipiScore2\" AND eventMessage CONTAINS \"-> Max\")))"
@@ -1498,6 +1516,14 @@ final class SystemLogWatcher {
         }
         // ... Setting nearbyTipiScore2 <адрес> Idle -> Max  (другое устройство заиграло в AirPods)
         if msg.contains("nearbyTipiScore2") { if msg.contains("-> Max") { onOtherPlaying?() }; return }
+        // [com.viber] Saving notification 057D-8286: YES [ … shouldPresentAlert: YES … ]
+        if msg.contains("Saving notification") {
+            if msg.hasPrefix("["), let close = msg.firstIndex(of: "]") {
+                let id = String(msg[msg.index(after: msg.startIndex)..<close])
+                if !id.isEmpty, id != Bundle.main.bundleIdentifier { onIncoming?(id) }
+            }
+            return
+        }
         guard msg.contains("displaying as banner") else { return }
         // Mac:    [com.example.App:978785AD][record: <NotificationRecord app:"com.example.App" …>] displaying as banner …
         // iPhone: [ru.tele2.selfcare:E4C088EF][record: nil] displaying as banner …   (уведомления с телефона)
@@ -1514,24 +1540,33 @@ final class SystemLogWatcher {
 
 /// Главный насыщенный цвет иконки приложения (DESIGN.md §4а). nil — иконка серая, берём цвета темы.
 enum AppTint {
-    /// bundle id → "#RRGGBB" или "-" (иконка серая / не нашли). Хранится между запусками.
-    private static var cache: [String: String] = UserDefaults.standard.dictionary(forKey: "appTintCache") as? [String: String] ?? [:]
+    /// bundle id → "#RRGGBB,#RRGGBB,…" (главные цвета иконки, по площади) или "-" (иконка серая / не нашли).
+    /// Хранится между запусками. Ключ v2: раньше хранился один цвет — пересчитываем в несколько.
+    private static var cache: [String: String] = UserDefaults.standard.dictionary(forKey: "appTintCache2") as? [String: String] ?? [:]
     private static var loading: Set<String> = []
 
-    /// Цвет, если он уже известен: приложение на этом Mac — сразу по иконке, приложение с iPhone — из кэша.
-    static func of(_ id: String) -> RGB? {
-        if let v = cache[id] { return hexToRGB(v) }
+    /// Цвета, если уже известны (без вычислений) — движок спрашивает каждый кадр, пока ждёт App Store.
+    static func cached(_ id: String) -> Pal4? {
+        guard let v = cache[id], v != "-" else { return nil }
+        let cs = v.split(separator: ",").compactMap { hexToRGB(String($0)) }
+        return cs.isEmpty ? nil : palette(cs)
+    }
+
+    /// Цвета: приложение на этом Mac — сразу по иконке, приложение с iPhone — из кэша.
+    static func of(_ id: String) -> Pal4? {
+        if cache[id] != nil { return cached(id) }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
-        var rect = NSRect(x: 0, y: 0, width: 32, height: 32)
-        let c = NSWorkspace.shared.icon(forFile: url.path).cgImage(forProposedRect: &rect, context: nil, hints: nil).flatMap(dominant)
-        remember(id, c)
-        return c
+        var rect = NSRect(x: 0, y: 0, width: 64, height: 64)
+        let cs = NSWorkspace.shared.icon(forFile: url.path).cgImage(forProposedRect: &rect, context: nil, hints: nil).flatMap(colors)
+        remember(id, cs)
+        return cached(id)
     }
 
     /// Приложения нет на этом Mac (уведомление с iPhone) — один раз узнаём иконку в App Store по bundle id.
     /// В запросе только публичный идентификатор приложения; ответ запоминается навсегда.
     static func prefetch(_ id: String) {
-        guard cache[id] == nil, !loading.contains(id), NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) == nil else { return }
+        guard cache[id] == nil, !loading.contains(id) else { return }
+        if NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil { _ = of(id); return }   // своё — сразу
         loading.insert(id)
         let region = Locale.current.region?.identifier.lowercased() ?? "us"
         lookup(id, countries: Array(Set([region, "us"])).sorted { a, _ in a == region })
@@ -1540,15 +1575,15 @@ enum AppTint {
     private static func lookup(_ id: String, countries: [String]) {
         guard let country = countries.first,
               let q = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(q)&country=\(country)") else { return }
+              let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(q)&country=\(country)") else { loading.remove(id); return }
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data else {                      // нет сети — не запоминаем «серый», спросим при следующем уведомлении
                 DispatchQueue.main.async { loading.remove(id); Log.write("Цвет \(id): App Store недоступен, попробую позже") }
                 return
             }
-            let art = Optional(data).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let art = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
                 .flatMap { ($0["results"] as? [[String: Any]])?.first }
-                .flatMap { ($0["artworkUrl100"] ?? $0["artworkUrl60"]) as? String }
+                .flatMap { ($0["artworkUrl512"] ?? $0["artworkUrl100"] ?? $0["artworkUrl60"]) as? String }
                 .flatMap(URL.init(string:))
             guard let art else {
                 DispatchQueue.main.async {
@@ -1559,26 +1594,43 @@ enum AppTint {
             }
             URLSession.shared.dataTask(with: art) { img, _, _ in
                 guard let img else { DispatchQueue.main.async { loading.remove(id) }; return }   // картинка не скачалась — позже
-                let c = Optional(img).flatMap { NSImage(data: $0) }.flatMap { im -> RGB? in
-                    var r = NSRect(x: 0, y: 0, width: 32, height: 32)
-                    return im.cgImage(forProposedRect: &r, context: nil, hints: nil).flatMap(dominant)
+                let cs = NSImage(data: img).flatMap { im -> [RGB]? in
+                    var r = NSRect(x: 0, y: 0, width: 128, height: 128)
+                    return im.cgImage(forProposedRect: &r, context: nil, hints: nil).flatMap(colors)
                 }
                 DispatchQueue.main.async {
-                    loading.remove(id); remember(id, c)
-                    Log.write("Цвет \(id): \(c.map(rgbToHex) ?? "серый — цвета темы") (App Store)")
+                    loading.remove(id); remember(id, cs)
+                    Log.write("Цвет \(id): \(cs.map { $0.map(rgbToHex).joined(separator: " ") } ?? "серый — цвета темы") (App Store)")
                 }
             }.resume()
         }.resume()
     }
 
-    private static func remember(_ id: String, _ c: RGB?) {
-        cache[id] = c.map(rgbToHex) ?? "-"
-        UserDefaults.standard.set(cache, forKey: "appTintCache")
+    private static func remember(_ id: String, _ cs: [RGB]?) {
+        cache[id] = cs.map { $0.map(rgbToHex).joined(separator: ",") } ?? "-"
+        UserDefaults.standard.set(cache, forKey: "appTintCache2")
     }
 
-    /// Главный насыщенный цвет картинки (DESIGN.md §4а). nil — картинка серая, берём цвета темы.
-    private static func dominant(_ cg: CGImage) -> RGB? {
-        let S = 32
+    static let white: RGB = (240, 243, 250)
+    static let black: RGB = (0, 0, 0)
+
+    /// 4 оттенка для свечения из цветов иконки: у каждого приложения свой узнаваемый набор
+    /// (Gmail — красный, синий, зелёный, жёлтый; Telegram — голубой и белый).
+    static func palette(_ cs: [RGB]) -> Pal4 {
+        func lift(_ c: RGB) -> RGB { mixRGB(c, (255, 255, 255), 0.25) }
+        switch cs.count {
+        case 0: return Classic.blue
+        case 1: return fromOne(cs[0])
+        case 2: return [cs[0], cs[1], lift(cs[0]), (cs[1] == white || cs[1] == black) ? cs[1] : lift(cs[1])]
+        case 3: return [cs[0], cs[1], cs[2], cs[0] == white ? cs[1] : lift(cs[0])]
+        default: return Array(cs.prefix(4))
+        }
+    }
+
+    /// Главные цвета картинки по площади (до 4; DESIGN.md §4а). Белый — если его много (фон или знак), но не первым.
+    /// nil — иконка серая/чёрно-белая, берём цвета темы.
+    static func colors(_ cg: CGImage) -> [RGB]? {
+        let S = 128                                             // тонкие акценты (полоска Bybit) не теряются
         guard let ctx = CGContext(data: nil, width: S, height: S, bitsPerComponent: 8, bytesPerRow: S * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -1586,22 +1638,55 @@ enum AppTint {
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: S, height: S))
         guard let data = ctx.data else { return nil }
         let px = data.bindMemory(to: UInt8.self, capacity: S * S * 4)
-        var r = 0.0, g = 0.0, b = 0.0, wsum = 0.0, count = 0, opaque = 0
+        let B = 24                                              // корзины оттенка по 15°
+        var sum = [RGB](repeating: (0, 0, 0), count: B), n = [Double](repeating: 0, count: B)
+        var opaque = 0.0, whites = 0.0, blacks = 0.0
         for i in 0..<(S * S) {
             let a = Double(px[i * 4 + 3]) / 255
             guard a > 0.5 else { continue }
             opaque += 1
-            let R = Double(px[i * 4]) / 255 / a, G = Double(px[i * 4 + 1]) / 255 / a, B = Double(px[i * 4 + 2]) / 255 / a
-            let mx = max(R, G, B), mn = min(R, G, B)
+            let R = min(1, Double(px[i * 4]) / 255 / a), G = min(1, Double(px[i * 4 + 1]) / 255 / a), Bl = min(1, Double(px[i * 4 + 2]) / 255 / a)
+            let mx = max(R, G, Bl), mn = min(R, G, Bl)
             let sat = mx > 0 ? (mx - mn) / mx : 0
-            guard sat >= 0.25, mx >= 0.2 else { continue }
-            r += R * sat; g += G * sat; b += B * sat; wsum += sat; count += 1
+            if sat < 0.12 && mx >= 0.85 { whites += 1; continue }
+            if mx < 0.13 { blacks += 1; continue }
+            guard sat >= 0.3, mx >= 0.25 else { continue }
+            var h: Double
+            if mx == R { h = (G - Bl) / (mx - mn) } else if mx == G { h = 2 + (Bl - R) / (mx - mn) } else { h = 4 + (R - G) / (mx - mn) }
+            h = (h / 6).truncatingRemainder(dividingBy: 1); if h < 0 { h += 1 }
+            let k = min(B - 1, Int(h * Double(B)))
+            sum[k].r += R; sum[k].g += G; sum[k].b += Bl; n[k] += 1
         }
-        guard opaque > 0, Double(count) >= 0.05 * Double(opaque), wsum > 0 else { return nil }
-        var c: RGB = (min(1, r / wsum) * 255, min(1, g / wsum) * 255, min(1, b / wsum) * 255)
-        let mx = max(c.r, c.g, c.b)                 // среднее «сереет» — возвращаем яркость главному каналу
-        if mx > 0 && mx < 230 { let k = 230 / mx; c = (c.r * k, c.g * k, c.b * k) }
-        return c
+        guard opaque > 0 else { return nil }
+        // пики: самая «весомая» корзина вместе с соседями — один цвет; и так до 4 цветов
+        var found: [(c: RGB, w: Double)] = []
+        while found.count < 4 {
+            guard let top = n.indices.max(by: { n[$0] < n[$1] }), n[top] > 0 else { break }
+            var c: RGB = (0, 0, 0), w = 0.0
+            for d in -2...2 {                                    // ±30°: оттенки одного цвета — вместе
+                let k = (top + d + B) % B
+                c.r += sum[k].r; c.g += sum[k].g; c.b += sum[k].b; w += n[k]; n[k] = 0
+            }
+            // мелкие детали не в счёт; но единственный цветной акцент на чёрно-белой иконке (Bybit) — в счёт
+            guard w >= (found.isEmpty ? 0.003 : 0.012) * opaque else { break }
+            var col: RGB = (c.r / w * 255, c.g / w * 255, c.b / w * 255)
+            let m = max(col.r, col.g, col.b)                    // среднее «сереет» — возвращаем яркость главному каналу
+            if m > 0 { col = (col.r * 230 / m, col.g * 230 / m, col.b * 230 / m) }   // главный канал — 230: ярко, но не в белое
+            found.append((col, w))
+        }
+        var cs = found.map(\.c)
+        // белый и чёрный — тоже часть узнаваемости (Telegram, WhatsApp — белый; Bybit — чёрный, белый, оранжевый).
+        // Чёрный свет рисуется настоящей тенью по краю: на светлом фоне — глубокий чёрный, на тёмном почти растворяется.
+        // на почти чёрной иконке белый знак небольшой (Bybit), на белой — чёрный (ChatGPT)
+        let hasWhite = whites >= (blacks > 0.5 * opaque ? 0.03 : 0.07) * opaque
+        let hasBlack = blacks >= (whites > 0.5 * opaque ? 0.03 : 0.12) * opaque
+        if cs.isEmpty {
+            guard hasWhite else { return nil }                 // серая или совсем чёрная иконка — цвета темы
+            return hasBlack ? [white, black] : nil             // чисто белая — тоже темой
+        }
+        if hasWhite && cs.count < 4 { cs.insert(white, at: 1) }     // четыре своих цвета (Gmail) важнее белого
+        if hasBlack && cs.count < 4 { cs.append(black) }
+        return cs
     }
 }
 
@@ -2024,6 +2109,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, Date() > self.quietUntil, Settings.shared.onNotify else { return }
             self.banner(app)
         }
+        UserDefaults.standard.removeObject(forKey: "appTintCache")     // старый кэш (один цвет) — теперь appTintCache2
+        notifications.onIncoming = { app in
+            guard Settings.shared.onNotify else { return }
+            AppTint.prefetch(app)
+        }
         notifications.onInEar = { [weak self] v in
             guard let self, self.audio.inEar?.value != v else { self?.audio.inEar?.at = Date(); return }
             Log.write("AirPods: \(v ? "в ушах" : "в кейсе или сняты")")
@@ -2089,7 +2179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // vunglow://debug/notify/ru.keepcoder.Telegram или vunglow://debug/notify/25D366 — как настоящее уведомление
             if parts.count == 2, parts[0] == "notify" {
                 Log.write("Отладка: уведомление \(parts[1])")
-                banner(parts[1], tint: hexToRGB(parts[1]), delay: 0)
+                // несколько цветов через запятую: vunglow://debug/notify/EA4335,4285F4,34A853,FBBC05
+                let hexes = parts[1].split(separator: ",").compactMap { hexToRGB(String($0)) }
+                banner(parts[1], tint: hexes.isEmpty ? nil : AppTint.palette(hexes), delay: 0)
             }
         default: break
         }
@@ -2100,7 +2192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Баннер уведомления: полное «тук» или короткий повтор (то же приложение < 10 с), цветом иконки приложения.
     /// delay — системный журнал отмечает баннер чуть раньше, чем он начинает выезжать: ждём, чтобы «тук»
     /// совпал с моментом, когда баннер встаёт на место. Подстраивается: defaults write com.iamvun.vunglow notifyDelay 0.05
-    func banner(_ app: String, tint: RGB? = nil, delay: Double? = nil) {
+    func banner(_ app: String, tint: Pal4? = nil, delay: Double? = nil) {
         let again = lastBanner.map { $0.app == app && Date().timeIntervalSince($0.at) < 10 } ?? false
         lastBanner = (app, Date())
         if tint == nil { AppTint.prefetch(app) }       // приложение с iPhone — цвет иконки из App Store (пока ждём)
@@ -2108,7 +2200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
             let tint = tint ?? AppTint.of(app)
             Log.write("Уведомление: \(app)\(again ? " (повтор)" : "")\(tint == nil ? " · цвета темы" : "")")
-            self?.engine.play(again ? Effects.notificationRepeat(tint: tint) : Effects.notification(tint: tint), force: true)
+            let who = tint == nil ? app : nil           // цвета ещё не пришли — движок подхватит их на лету
+            self?.engine.play(again ? Effects.notificationRepeat(tint: tint, app: who) : Effects.notification(tint: tint, app: who), force: true)
         }
     }
 

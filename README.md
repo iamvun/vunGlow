@@ -22,7 +22,7 @@ vunGlow shows a living, Apple‑style glow along the edges of your screen. Color
 | Battery 15% / 10% / 5% | the whole edge presses once / twice / a calm heartbeat until you plug in |
 | Overheating | a quiet warm haze; a cool blue wash from the top when the Mac cools down |
 | Focus on / off | dusk from the top / morning from the bottom |
-| Notification | a tap at the top right, right when the banner lands — in the color of the app’s icon; a small tap for repeats |
+| Notification | a tap at the top right, right when the banner lands — in all the colors of the app’s icon (Gmail: red, blue, green, yellow; Bybit: orange, white and a deep black), so you know the app by its glow; a small tap for repeats |
 
 Six themes — Classic, Radiance, Aurora, Sunset, Neon, Pastel — or your own color for any event. Low battery and overheating always stay warm so you never miss them.
 
@@ -92,7 +92,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 
 ## Русский
 
-**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (цветом иконки приложения). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
+**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (всеми цветами иконки приложения — узнаёте приложение по свету). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
 
 ### Установка
 
@@ -103,7 +103,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 
 ### Фокусирование и уведомления
 
-Ловятся сами, без разрешений. Для Фокуса значок в «Пункт управления → Фокусирование» должен показываться «Когда активно» (так по умолчанию). Текст уведомлений vunGlow не видит — только момент показа баннера и приложение. Уведомления с iPhone тоже светятся; чтобы взять цвет иконки iPhone-приложения, vunGlow один раз запрашивает её в App Store (отправляется только публичный идентификатор приложения) и запоминает цвет.
+Ловятся сами, без разрешений. Для Фокуса значок в «Пункт управления → Фокусирование» должен показываться «Когда активно» (так по умолчанию). Текст уведомлений vunGlow не видит — только момент показа баннера и приложение. Уведомления с iPhone тоже светятся; чтобы взять цвет иконки iPhone-приложения, vunGlow один раз запрашивает её в App Store (отправляется только публичный идентификатор приложения) и запоминает цвета.
 
 Если Фокус не срабатывает, подключите его через «Команды»:
 
