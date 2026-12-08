@@ -80,16 +80,18 @@ enum RenderTest {
         desc.usage = [.renderTarget, .shaderRead]; desc.storageMode = .shared
         let tex = r.device.makeTexture(descriptor: desc)!
         let apps: [(String, [String])] = [
-            ("Gmail", ["E65248", "25E694", "2F9DE6", "E69F1F"]), ("Bybit", ["E6912B", "F0F3FA", "000000"]),
-            ("Telegram", ["0EABE6", "F0F3FA"]), ("WhatsApp", ["04E65C", "F0F3FA"]), ("Instagram", ["E68315", "F0F3FA", "E60F8F", "CF14E6"]),
-            ("ChatGPT", ["F0F3FA", "000000"]), ("YouTube", ["E60430", "F0F3FA"]), ("TikTok", ["E62F53", "F0F3FA", "2FE6E2", "000000"]),
+            ("YouTube", ["E60430", "F0F3FA"]), ("Gmail", ["E65248", "25E694", "2F9DE6", "E69F1F"]),
+            ("Bybit", ["E6912B", "F0F3FA", "000000"]), ("WhatsApp", ["04E65C", "F0F3FA"]),
+            ("Telegram", ["0EABE6", "F0F3FA"]), ("Instagram", ["E68315", "F0F3FA", "E60F8F", "CF14E6"]),
+            ("TikTok", ["E62F53", "F0F3FA", "2FE6E2", "000000"]), ("ChatGPT", ["F0F3FA", "000000"]),
         ]
         let cw = 560, ch = 330
         var tiles: [CGImage] = []
         for bg in [(12.0, 16.0, 32.0), (232.0, 237.0, 245.0)] {
             for (name, hx) in apps {
-                let pal = AppTint.palette(hx.compactMap(hexToRGB))
-                guard let u = engine.uniformsAt(Effects.notification(tint: pal), t: 0.9, geo: geo) else { continue }
+                let cs = hx.compactMap(hexToRGB)
+                var fx = Effects.notification(tint: AppTint.palette(cs)); fx.ink = cs.contains { $0 == AppTint.black }
+                guard let u = engine.uniformsAt(fx, t: 0.4, geo: geo) else { continue }
                 let cb = r.queue.makeCommandBuffer()!
                 r.encode(u, into: tex, on: cb); cb.commit(); cb.waitUntilCompleted()
                 tiles.append(composite(tex, w, h, bg).cropping(to: CGRect(x: w - cw, y: 0, width: cw, height: ch))!)

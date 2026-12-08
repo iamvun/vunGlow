@@ -266,6 +266,7 @@ struct Effect {
     var from: FromColor? = nil           // из какого цвета перетекает
     var tint: Pal4? = nil                // цвета иконки приложения (уведомления)
     var app: String? = nil               // от какого приложения: цвета могут прийти посреди анимации
+    var ink = false                      // на иконке есть чёрный — «вдавленная кнопка» в точке нажатия
     var shape: (Double, Points) -> Shape
 }
 
@@ -628,7 +629,7 @@ struct GlowUniforms {
     var sat: Float = 1.2, bloom: Float = 0.8, c1: Float = -1, c2: Float = -1
     var gather: Float = 0, spread: Float = 1, cf: Float = 2, crest: Float = 0
     var dent: Float = 0, dw: Float = 0.045, corner: Float = 0.0125, top: Float = 0.55
-    var dmax: Float = 0.2, nx0: Float = 0, nx1: Float = 0, ny: Float = 9, pf: Float = 4
+    var dmax: Float = 0.2, nx0: Float = 0, nx1: Float = 0, ny: Float = 9, pf: Float = 4, ink: Float = 0
     var a: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
     var b: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
 }
@@ -639,7 +640,7 @@ using namespace metal;
 
 struct U {
     float Rx, Ry, ph, seed, amp, thick, wob, shim, sat, bloom, c1, c2, gather, spread, cf, crest,
-          dent, dw, corner, top, dmax, nx0, nx1, ny, pf;
+          dent, dw, corner, top, dmax, nx0, nx1, ny, pf, ink;
     float4 a[4];
     float4 b[4];
 };
@@ -736,10 +737,16 @@ fragment half4 glowFragment(VO in [[stage_in]], constant U &u [[buffer(0)]]) {
     // треугольный дизеринг ±1.5/255 (как у прежних масок) — без ступенек в мягком хвосте ореола на тёмном
     uint2 sd = uint2(in.pos.xy) + uint2(uint(u.seed) * 7919u, uint(u.seed) * 104729u);
     float tri = hashu(sd) + hashu(sd + uint2(1913u, 7333u)) - 1.0;
-    // чёрный цвет (иконки Bybit, TikTok…) — настоящая тень: тёмному свету даём плотность почти вдвое, иначе он выглядит серым
-    float deep = 1.0 - smoothstep(0.02, 0.2, max(col.r, max(col.g, col.b)));
-    float a0 = clamp(I * (1.0 + 0.9 * deep), 0.0, 1.0);
+    float a0 = clamp(I, 0.0, 1.0);
     float al = a0 > 0.0008 ? clamp(a0 + tri * 1.5 / 255.0, 0.0, 1.0) : 0.0;
+    // «чернила» (чёрный на иконке: Bybit, TikTok…) — вдавленная кнопка, как громкость на iPhone: глубокая тень
+    // у самого края в точке нажатия, цвета приложения светятся вокруг неё. Чёрный не смешивается с переливом.
+    if (u.ink > 0.0 && u.c1 >= 0.0) {
+        float Gi = exp(-pow(dd / (u.dw * 0.75), 2.0));
+        float edge = exp(-pow(d / (W * 1.25), 2.0));
+        float ab = clamp(u.ink * Gi * edge, 0.0, 0.96);
+        return half4(half3(col * al * (1.0 - ab)), half(ab + al * (1.0 - ab)));
+    }
     return half4(half3(col * al), half(al));
 }
 """
@@ -987,6 +994,9 @@ final class Engine {
         u.gather = Float(sh.gather); u.spread = Float(sh.spread)
         u.cf = Float(sh.cf); u.crest = Float(sh.crest)
         u.dent = Float(sh.dent); u.dw = Float(sh.dw); u.pf = Float(sh.pf)
+        if run.fx.ink {                                              // тень живёт вместе со светом, глубже всего — в миг нажатия
+            u.ink = Float(min(1, sh.amp * fade * handFade) * (0.75 + 0.25 * min(1, max(0, sh.dent))))
+        }
         u.top = Float(s.top)
         // дальше этого расстояния от края свет < 1/1000 — такие пиксели шейдер пропускает
         let W = 0.012 * thick * (1 + max(sh.dent, 0)) * (1 + sh.wob * 0.7)
@@ -995,7 +1005,7 @@ final class Engine {
         var to = Colors.of(run.fx)
         // цвета иконки приложения пришли посреди анимации (App Store ответил) — плавно перетекаем в них за 0.5 с
         if run.fx.tint == nil, let id = run.fx.app, let p = AppTint.cached(id), oneOff?.start == run.start {
-            oneOff?.fx.tint = p; oneOff?.tintAt = now; oneOff?.tintFrom = to
+            oneOff?.fx.tint = p; oneOff?.fx.ink = AppTint.ink(id); oneOff?.tintAt = now; oneOff?.tintFrom = to
             Log.write("Цвет \(id): подхвачен на лету")
         }
         if let r = oneOff, r.start == run.start, let at = r.tintAt, let was = r.tintFrom {
@@ -1545,6 +1555,9 @@ enum AppTint {
     private static var cache: [String: String] = UserDefaults.standard.dictionary(forKey: "appTintCache2") as? [String: String] ?? [:]
     private static var loading: Set<String> = []
 
+    /// На иконке есть чёрный — рисуем его «вдавленной кнопкой», а не цветом перелива.
+    static func ink(_ id: String) -> Bool { cache[id]?.contains("#000000") ?? false }
+
     /// Цвета, если уже известны (без вычислений) — движок спрашивает каждый кадр, пока ждёт App Store.
     static func cached(_ id: String) -> Pal4? {
         guard let v = cache[id], v != "-" else { return nil }
@@ -1616,12 +1629,13 @@ enum AppTint {
 
     /// 4 оттенка для свечения из цветов иконки: у каждого приложения свой узнаваемый набор
     /// (Gmail — красный, синий, зелёный, жёлтый; Telegram — голубой и белый).
-    static func palette(_ cs: [RGB]) -> Pal4 {
+    static func palette(_ all: [RGB]) -> Pal4 {
         func lift(_ c: RGB) -> RGB { mixRGB(c, (255, 255, 255), 0.25) }
+        let cs = all.filter { $0 != black }                  // чёрный — отдельным слоем («кнопка»), в перелив не идёт
         switch cs.count {
         case 0: return Classic.blue
         case 1: return fromOne(cs[0])
-        case 2: return [cs[0], cs[1], lift(cs[0]), (cs[1] == white || cs[1] == black) ? cs[1] : lift(cs[1])]
+        case 2: return [cs[0], cs[1], lift(cs[0]), cs[1] == white ? cs[1] : lift(cs[1])]
         case 3: return [cs[0], cs[1], cs[2], cs[0] == white ? cs[1] : lift(cs[0])]
         default: return Array(cs.prefix(4))
         }
@@ -2181,7 +2195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.write("Отладка: уведомление \(parts[1])")
                 // несколько цветов через запятую: vunglow://debug/notify/EA4335,4285F4,34A853,FBBC05
                 let hexes = parts[1].split(separator: ",").compactMap { hexToRGB(String($0)) }
-                banner(parts[1], tint: hexes.isEmpty ? nil : AppTint.palette(hexes), delay: 0)
+                banner(parts[1], tint: hexes.isEmpty ? nil : AppTint.palette(hexes),
+                       ink: hexes.isEmpty ? nil : hexes.contains { $0 == AppTint.black }, delay: 0)
             }
         default: break
         }
@@ -2192,7 +2207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Баннер уведомления: полное «тук» или короткий повтор (то же приложение < 10 с), цветом иконки приложения.
     /// delay — системный журнал отмечает баннер чуть раньше, чем он начинает выезжать: ждём, чтобы «тук»
     /// совпал с моментом, когда баннер встаёт на место. Подстраивается: defaults write com.iamvun.vunglow notifyDelay 0.05
-    func banner(_ app: String, tint: Pal4? = nil, delay: Double? = nil) {
+    func banner(_ app: String, tint: Pal4? = nil, ink: Bool? = nil, delay: Double? = nil) {
         let again = lastBanner.map { $0.app == app && Date().timeIntervalSince($0.at) < 10 } ?? false
         lastBanner = (app, Date())
         if tint == nil { AppTint.prefetch(app) }       // приложение с iPhone — цвет иконки из App Store (пока ждём)
@@ -2201,7 +2216,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tint = tint ?? AppTint.of(app)
             Log.write("Уведомление: \(app)\(again ? " (повтор)" : "")\(tint == nil ? " · цвета темы" : "")")
             let who = tint == nil ? app : nil           // цвета ещё не пришли — движок подхватит их на лету
-            self?.engine.play(again ? Effects.notificationRepeat(tint: tint, app: who) : Effects.notification(tint: tint, app: who), force: true)
+            var fx = again ? Effects.notificationRepeat(tint: tint, app: who) : Effects.notification(tint: tint, app: who)
+            fx.ink = ink ?? AppTint.ink(app)
+            self?.engine.play(fx, force: true)
         }
     }
 
