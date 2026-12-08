@@ -1102,6 +1102,8 @@ final class Overlay: NSObject {
         if link == nil {
             metal.drawableSize = fullSize             // в простое кадры крошечные — память не держим
             frames = 0; wokeAt = CACurrentMediaTime()
+            // приложение могли спрятать (после ссылки vunglow://) — у спрятанного macOS новые окна не показывает
+            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
             win.orderFrontRegardless()
             if #available(macOS 14.0, *), let view = win.contentView {
                 let l = view.displayLink(target: self, selector: #selector(step))
