@@ -11,6 +11,7 @@
 - Fixes: putting AirPods in the case right after they return to the Mac now shows the disconnect glow;
   iPhone app colors are retried later if the Mac was offline (instead of falling back to theme colors forever).
 - Idle: 0% CPU, ~15 MB memory.
+- Settings: removed the “Press effect” switch — the press is part of every animation now.
 
 ## 0.2.0 — 2026-12-07
 - Renamed EdgeGlow → **vunGlow**. Settings are migrated automatically.

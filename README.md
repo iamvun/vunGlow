@@ -78,7 +78,7 @@ The same steps (with copy buttons) are in vunGlow's settings.
 
 ## Settings
 
-Theme, brightness (with auto mode for light/dark backgrounds), saturation on dark, thickness, halo, top edge, duration, the “press” effect, a custom color per event, and which events to show. Drag any slider and the glow previews live.
+Theme, brightness (with auto mode for light/dark backgrounds), saturation on dark, thickness, halo, top edge, duration, a custom color per event, and which events to show. Drag any slider and the glow previews live.
 
 ## Privacy
 

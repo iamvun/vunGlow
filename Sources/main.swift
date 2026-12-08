@@ -150,7 +150,7 @@ final class Settings: ObservableObject {
 
     static let defaults: [String: Any] = [
         "autoBrightness": true, "gain": 0.85, "satDark": 1.2, "thick": 1.0, "bloom": 0.8, "top": 0.55,
-        "durationScale": 1.0, "press": true, "theme": Theme.radiance.rawValue,
+        "durationScale": 1.0, "theme": Theme.radiance.rawValue,
         "on.battery": true, "on.charging": true, "on.airpods": true, "on.heat": true, "on.focus": true, "on.notify": true,
         "focusLinked": false,
         "notifyDelay": 0.05,
@@ -163,7 +163,6 @@ final class Settings: ObservableObject {
     @Published var bloom: Double          { didSet { d.set(bloom, forKey: "bloom") } }          // ореол
     @Published var top: Double            { didSet { d.set(top, forKey: "top") } }              // яркость сверху
     @Published var durationScale: Double  { didSet { d.set(durationScale, forKey: "durationScale") } }
-    @Published var press: Bool            { didSet { d.set(press, forKey: "press") } }          // пружинка «нажатия»
     @Published var theme: Theme           { didSet { d.set(theme.rawValue, forKey: "theme") } }
     @Published var custom: [String: String] { didSet { d.set(custom, forKey: "customColors") } }   // группа → #RRGGBB
     @Published var onBattery: Bool        { didSet { d.set(onBattery, forKey: "on.battery") } }
@@ -186,7 +185,6 @@ final class Settings: ObservableObject {
         bloom = d.double(forKey: "bloom")
         top = d.double(forKey: "top")
         durationScale = d.double(forKey: "durationScale")
-        press = d.bool(forKey: "press")
         theme = Theme(rawValue: d.string(forKey: "theme") ?? "") ?? .radiance
         custom = d.dictionary(forKey: "customColors") as? [String: String] ?? [:]
         onBattery = d.bool(forKey: "on.battery")
@@ -228,7 +226,6 @@ final class Settings: ObservableObject {
         autoBrightness = s["autoBrightness"] as! Bool
         gain = s["gain"] as! Double; satDark = s["satDark"] as! Double; thick = s["thick"] as! Double
         bloom = s["bloom"] as! Double; top = s["top"] as! Double; durationScale = s["durationScale"] as! Double
-        press = s["press"] as! Bool
     }
 }
 
@@ -957,7 +954,6 @@ final class Engine {
         let s = Settings.shared
         var sh = run.fx.shape(tl, Points(aspect: geo.aspect))
         let rawAmp = sh.amp * fade * handFade
-        if !s.press { sh.dent = 0 }
         if reduceMotion {
             sh.flow = 0; sh.dent = 0; sh.gather = 0; sh.crest = 0
             if sh.cf < 2 { sh.cf = sh.cf / 0.55 * 1.2 }          // смена цвета — общим перетеканием, без фронта
@@ -1906,11 +1902,6 @@ struct SettingsView: View {
 
             card(L("Движение", "Motion")) {
                 slider(L("Длительность", "Duration"), "timer", $s.durationScale, 0.7...1.6, times)
-                Toggle(isOn: $s.press) {
-                    Label(L("Нажатие (пружинка)", "Press effect"), systemImage: "hand.tap").font(.system(size: 13, weight: .medium))
-                }
-                .toggleStyle(.switch).controlSize(.small)
-                .onChanged(of: s.press) { _ in engine.play(Effects.airpodsOn, force: true) }
             }
 
             card(L("События", "Events")) {
