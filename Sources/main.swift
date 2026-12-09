@@ -1103,8 +1103,17 @@ final class Overlay: NSObject {
             metal.drawableSize = fullSize             // в простое кадры крошечные — память не держим
             frames = 0; wokeAt = CACurrentMediaTime()
             // приложение могли спрятать (после ссылки vunglow://) — у спрятанного macOS новые окна не показывает
-            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+            if NSApp.isHidden {
+                NSApp.unhideWithoutActivation()
+                Log.write("Свечение: приложение было спрятано — показываю (после: \(NSApp.isHidden ? "всё ещё спрятано" : "ок"))")
+            }
             win.orderFrontRegardless()
+            if !win.isVisible || win.windowNumber <= 0 {
+                // окно не вышло на экран — пишем почему и пробуем ещё раз (лучше на миг забрать фокус, чем потерять свечение)
+                Log.write("Свечение: окно не показалось (спрятано: \(NSApp.isHidden), активно: \(NSApp.isActive), экранов: \(NSScreen.screens.count)) — повтор")
+                if NSApp.isHidden { NSApp.unhide(nil) }
+                win.orderFrontRegardless()
+            }
             if #available(macOS 14.0, *), let view = win.contentView {
                 let l = view.displayLink(target: self, selector: #selector(step))
                 l.add(to: .main, forMode: .common)
@@ -2103,6 +2112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) { notifications.stop() }
 
+    /// Приложение, которое было впереди до нас (чтобы вернуть ему фокус после ссылки vunglow://).
+    private var previousApp: NSRunningApplication?
+
     func applicationDidFinishLaunching(_ n: Notification) {
         Log.write("— \(appName) \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") запущен —")
         // не даём macOS усыплять приложение (App Nap), иначе события и анимации запаздывают
@@ -2110,6 +2122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                          reason: "vunGlow listens for system events")
         setupMenu()
         engine.backdrop.start()
+        previousApp = NSWorkspace.shared.frontmostApplication
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            self?.previousApp = a
+        }
 
         battery.onChange = { [weak self] changed in self?.batteryChanged(sourceChanged: changed) }
         battery.start()
@@ -2172,8 +2190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls { handle(url) }
-        // ссылка «будит» приложение и забирает фокус у текущего окна — возвращаем его, если настройки закрыты
-        if !settingsWindow.isVisible { NSApp.hide(nil) }
+        // ссылка «будит» приложение и забирает фокус у текущего окна — возвращаем фокус тому, кто был впереди.
+        // Не прячем приложение (NSApp.hide): у спрятанного macOS не показывает окно свечения.
+        if !settingsWindow.isVisible, NSApp.isActive { previousApp?.activate() }
     }
 
     private func handle(_ url: URL) {
