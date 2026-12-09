@@ -1075,18 +1075,31 @@ final class Overlay: NSObject {
         metal.maximumDrawableCount = 2
         metal.backgroundColor = .clear
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.link != nil else { return }
-            self.win.orderFrontRegardless()
+            self?.win.orderFrontRegardless()
         }
         screenChanged()
-        // в простое окна на экране нет вовсе: иначе невидимое окно во весь экран перехватывает
-        // «снимок окна» (⌘⇧4 + пробел, ⌘⇧5 → «Окно») и мешает выбору окон другим программам
+        // Окно всегда на экране (убирать и возвращать его ненадёжно: macOS иногда не возвращает — свечение пропадало).
+        // В простое оно «паркуется» в 1 точку за краем экрана: «снимок окна» (⌘⇧4 + пробел) его не цепляет.
+        park()
+        win.orderFrontRegardless()
+    }
+
+    private var parked = false
+    private func park() {
+        guard let screen = NSScreen.screens.first else { return }
+        parked = true
+        win.setFrame(NSRect(x: screen.frame.minX - 40, y: screen.frame.minY - 40, width: 1, height: 1), display: false)
+    }
+    private func unpark() {
+        guard let screen = NSScreen.screens.first else { return }
+        parked = false
+        win.setFrame(screen.frame, display: false)
     }
 
     func screenChanged() {
         guard let g = ScreenGeometry.main(), let screen = NSScreen.screens.first else { return }
         geo = g
-        if win.frame != screen.frame { win.setFrame(screen.frame, display: false) }
+        if !parked && win.frame != screen.frame { win.setFrame(screen.frame, display: false) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         metal.contentsScale = g.scale
         metal.drawableSize = link == nil ? CGSize(width: 8, height: 8) : fullSize
@@ -1107,12 +1120,15 @@ final class Overlay: NSObject {
                 NSApp.unhideWithoutActivation()
                 Log.write("Свечение: приложение было спрятано — показываю (после: \(NSApp.isHidden ? "всё ещё спрятано" : "ок"))")
             }
+            unpark()
             win.orderFrontRegardless()
-            if !win.isVisible || win.windowNumber <= 0 {
-                // окно не вышло на экран — пишем почему и пробуем ещё раз (лучше на миг забрать фокус, чем потерять свечение)
-                Log.write("Свечение: окно не показалось (спрятано: \(NSApp.isHidden), активно: \(NSApp.isActive), экранов: \(NSScreen.screens.count)) — повтор")
+            // проверка через миг: окно правда видно? если нет — пишем в журнал подробности и выводим ещё раз
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.link != nil, !self.win.occlusionState.contains(.visible) else { return }
+                Log.write("Свечение: окно не видно (спрятано: \(NSApp.isHidden), активно: \(NSApp.isActive), на этом столе: \(self.win.isOnActiveSpace), "
+                          + "рамка: \(Int(self.win.frame.width))×\(Int(self.win.frame.height))) — вывожу ещё раз")
                 if NSApp.isHidden { NSApp.unhide(nil) }
-                win.orderFrontRegardless()
+                self.win.orderFrontRegardless()
             }
             if #available(macOS 14.0, *), let view = win.contentView {
                 let l = view.displayLink(target: self, selector: #selector(step))
@@ -1145,7 +1161,7 @@ final class Overlay: NSObject {
         let sec = CACurrentMediaTime() - wokeAt
         if sec > 0.5 { Log.write(String(format: "Свечение: %d кадров за %.1f с (%.0f к/с)", frames, sec, Double(frames) / sec)) }
         metal.drawableSize = CGSize(width: 8, height: 8)
-        win.orderOut(nil)                             // свечения нет — окно убираем с экрана
+        park()                                        // свечения нет — окно уезжает за край экрана (1 точка)
     }
 
     @objc private func step() {
