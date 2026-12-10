@@ -1210,6 +1210,7 @@ final class Battery {
         watchAdapter()
         watchKernel()
         poll()
+        kernelCheck()          // запомнить начальное значение ядра (hasBattery уже известен)
     }
 
     /// Самый быстрый путь — ядро: пока блок питания подключён, у порта есть записи IOPortFeaturePowerSource
@@ -1239,6 +1240,11 @@ final class Battery {
         }
     }
 
+    /// Каждый источник срабатывает только на смену СВОЕГО значения. Иначе отстающий источник (контроллер или
+    /// сводка macOS ещё говорят «от батареи», когда ядро уже сказало «от сети») перебивал бы быстрый — отсюда
+    /// было «сеть → батарея → сеть» и лишние анимации при каждом подключении.
+    private var kernelAC: Bool?, adapterAC: Bool?, summaryAC: Bool?
+
     private func kernelCheck() {
         guard hasBattery else { return }
         if let u = simulatedUntil, Date() < u { return }
@@ -1248,8 +1254,9 @@ final class Battery {
         while case let o = IOIteratorNext(it), o != 0 { n += 1; IOObjectRelease(o) }
         IOObjectRelease(it)
         let ac = n > 0
-        guard ac != onAC else { return }
-        update(ac: ac, percent: percent, fast: true)
+        defer { kernelAC = ac }
+        guard let was = kernelAC, ac != was, ac != onAC else { return }
+        update(ac: ac, percent: percent, fast: "ядро")
     }
 
     /// Быстрый путь: контроллер батареи (AppleSmartBattery) сообщает о кабеле сразу, а сводка питания macOS
@@ -1260,6 +1267,8 @@ final class Battery {
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard svc != 0, let p = IONotificationPortCreate(kIOMainPortDefault) else { return }
         port = p
+        adapterAC = IORegistryEntryCreateCFProperty(svc, "AppleRawExternalConnected" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Bool
         IONotificationPortSetDispatchQueue(p, .main)
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         IOServiceAddInterestNotification(p, svc, kIOGeneralInterest, { ctx, service, _, _ in
@@ -1267,9 +1276,12 @@ final class Battery {
             let me = Unmanaged<Battery>.fromOpaque(ctx).takeUnretainedValue()
             let v = IORegistryEntryCreateCFProperty(service, "AppleRawExternalConnected" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? Bool
-            guard let ac = v, ac != me.onAC else { return }
+            guard let ac = v else { return }
+            let was = me.adapterAC
+            me.adapterAC = ac
+            guard let was, ac != was, ac != me.onAC else { return }
             if let u = me.simulatedUntil, Date() < u { return }
-            me.update(ac: ac, percent: me.percent, fast: true)
+            me.update(ac: ac, percent: me.percent, fast: "контроллер")
         }, ctx, &notifier)
         IOObjectRelease(svc)
     }
@@ -1291,7 +1303,9 @@ final class Battery {
                 }
             }
         }
-        update(ac: ac, percent: pct)
+        let was = summaryAC
+        summaryAC = ac
+        update(ac: (was == nil || ac != was) ? ac : onAC, percent: pct)
     }
 
     /// Отладка: притвориться, что Mac на батарее с заданным зарядом (на 20 секунд).
@@ -1301,19 +1315,21 @@ final class Battery {
         update(ac: false, percent: pct)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20.5) { [weak self] in
             self?.quietSourceChange = true             // и без «зарядка подключена» при возврате
+            self?.summaryAC = nil                      // сводка должна вернуть настоящее состояние
             self?.poll()
         }
     }
 
     private var fastAt: Date?
-    private func update(ac: Bool, percent pct: Int, fast: Bool = false) {
-        if fast { fastAt = Date() } else if let f = fastAt, ac == onAC {     // для журнала: насколько быстрый путь опередил
+    static func ms() -> String { String(format: ".%03d с", Int(Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1) * 1000)) }
+    private func update(ac: Bool, percent pct: Int, fast: String? = nil) {
+        if fast != nil { fastAt = Date() } else if let f = fastAt, ac == onAC {     // для журнала: насколько быстрый путь опередил
             fastAt = nil; Log.write(String(format: "Батарея: сводка macOS пришла на %.1f с позже", Date().timeIntervalSince(f)))
         }
         let changed = started && ac != onAC && !quietSourceChange
         quietSourceChange = false
         if !started || changed || pct != percent {
-            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")\(fast ? " (сразу)" : "")")
+            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")\(fast.map { " (сразу, \($0), \(Battery.ms()))" } ?? "")")
         }
         onAC = ac; percent = pct; started = true
         onChange?(changed)
@@ -2378,8 +2394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Дребезг разъёма: при подключении (слабая зарядка, неплотный кабель, переговоры USB-C) Mac может
     /// десяток раз за полминуты переключаться «сеть ↔ батарея». Первую смену показываем сразу, а если за ней
-    /// почти сразу (≤2.5 с) идут ещё — это дребезг: ждём 2 с тишины и показываем итог, если он другой. Обычное
-    /// подключение выглядит как «сеть → батарея → сеть» за ~1 с. Окно короткое, чтобы быстрое «вынул-вставил» не ждало.
+    /// почти сразу (≤0.8 с) идут ещё — это дребезг: ждём 1 с тишины и показываем итог, если он другой.
+    /// Окно короткое, чтобы быстрое «вынул-вставил» руками не ждало (2.5 с уже глотало такие действия).
     private var lastSourceFlip = Date.distantPast
     private var shownAC: Bool?
     private var settleWork: DispatchWorkItem?
@@ -2391,7 +2407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func batteryChanged(sourceChanged: Bool) {
         if sourceChanged {
-            let bouncing = Date().timeIntervalSince(lastSourceFlip) < 2.5
+            let bouncing = Date().timeIntervalSince(lastSourceFlip) < 0.8
             lastSourceFlip = Date()
             settleWork?.cancel()
             if !bouncing {
@@ -2403,7 +2419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.showSource()
                 }
                 settleWork = w
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
             }
         }
         let p = battery.percent
