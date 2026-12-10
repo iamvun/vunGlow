@@ -18,6 +18,7 @@ import Combine
 import Metal
 import QuartzCore
 import IOKit.ps
+import notify
 import CoreAudio
 import ServiceManagement
 
@@ -1197,7 +1198,21 @@ final class Battery {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
         }
         watchAdapter()
+        watchPowerd()
         poll()
+    }
+
+    /// Самый быстрый путь: служба питания macOS (powerd) рассылает «адаптер изменился» через ~0.03 с после того,
+    /// как ядро увидело кабель; контроллер батареи — только через ~4 с при отключении. Разрешений не нужно.
+    private var notifyToken: Int32 = 0
+    private func watchPowerd() {
+        notify_register_dispatch("com.apple.system.powermanagement.poweradapter", &notifyToken, .main) { [weak self] _ in
+            guard let self else { return }
+            if let u = self.simulatedUntil, Date() < u { return }
+            let ac = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() != nil
+            guard ac != self.onAC else { return }
+            self.update(ac: ac, percent: self.percent, fast: true)
+        }
     }
 
     /// Быстрый путь: контроллер батареи (AppleSmartBattery) сообщает о кабеле сразу, а сводка питания macOS
@@ -1260,7 +1275,7 @@ final class Battery {
         let changed = started && ac != onAC && !quietSourceChange
         quietSourceChange = false
         if !started || changed || pct != percent {
-            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")\(fast ? " (сразу, от контроллера)" : "")")
+            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")\(fast ? " (сразу)" : "")")
         }
         onAC = ac; percent = pct; started = true
         onChange?(changed)
