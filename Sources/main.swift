@@ -2378,7 +2378,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Дребезг разъёма: при подключении (слабая зарядка, неплотный кабель, переговоры USB-C) Mac может
     /// десяток раз за полминуты переключаться «сеть ↔ батарея». Первую смену показываем сразу, а если за ней
-    /// в течение 10 с идут ещё — ждём, пока питание 6 с не меняется (в дребезге бывают паузы до 4 с), и показываем только итог.
+    /// почти сразу (≤2.5 с) идут ещё — это дребезг: ждём 2 с тишины и показываем итог, если он другой. Обычное
+    /// подключение выглядит как «сеть → батарея → сеть» за ~1 с. Окно короткое, чтобы быстрое «вынул-вставил» не ждало.
     private var lastSourceFlip = Date.distantPast
     private var shownAC: Bool?
     private var settleWork: DispatchWorkItem?
@@ -2390,7 +2391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func batteryChanged(sourceChanged: Bool) {
         if sourceChanged {
-            let bouncing = Date().timeIntervalSince(lastSourceFlip) < 10
+            let bouncing = Date().timeIntervalSince(lastSourceFlip) < 2.5
             lastSourceFlip = Date()
             settleWork?.cancel()
             if !bouncing {
@@ -2402,7 +2403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.showSource()
                 }
                 settleWork = w
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
             }
         }
         let p = battery.percent
