@@ -1033,8 +1033,8 @@ final class GlowView: NSView {
 
 final class Overlay: NSObject {
     private weak var engine: Engine?
-    private var win: NSWindow!
-    private var metal: CAMetalLayer!
+    private var win: NSWindow?
+    private var metal: CAMetalLayer?
     private let renderer = GlowRenderer()
     private var geo = ScreenGeometry.main() ?? ScreenGeometry(size: CGSize(width: 1440, height: 900), scale: 2, notch: nil)
     private var link: AnyObject?                // CADisplayLink (macOS 14+) или Timer
@@ -1044,65 +1044,63 @@ final class Overlay: NSObject {
         self.engine = engine
         super.init()
         if renderer == nil { Log.write("Metal недоступен — свечение не будет показано") }
-        setupWindow()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.win?.orderFrontRegardless()
+        }
     }
 
-    private func setupWindow() {
-        let frame = NSScreen.screens.first?.frame ?? NSRect(origin: .zero, size: geo.size)
-        win = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.hasShadow = false
-        win.ignoresMouseEvents = true
-        win.level = .screenSaver
-        win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        win.sharingType = .none                       // не попадает в скриншоты и запись экрана
-        win.isReleasedWhenClosed = false
-        win.animationBehavior = .none
-        win.canHide = false                           // не прятать свечение вместе с приложением (после ссылок из «Команд»)
-        win.setAccessibilityElement(false)            // VoiceOver не должен натыкаться на пустое окно во весь экран
-        let v = GlowView(frame: NSRect(origin: .zero, size: frame.size))
+    /// Окно свечения создаётся заново на каждое событие и уничтожается после — ровно как при свежем запуске.
+    /// Долгоживущее окно (часы работы, сон Mac, смена столов) у Ивана трижды переставало показываться,
+    /// хотя кадры рисовались; свежее окно показывается всегда. В простое окна нет вовсе — «снимок окна» не цепляет.
+    private func makeWindow() {
+        guard let screen = NSScreen.screens.first else { return }
+        if let g = ScreenGeometry.main() { geo = g }
+        let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.ignoresMouseEvents = true
+        w.level = .screenSaver
+        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        w.sharingType = .none                         // не попадает в скриншоты и запись экрана
+        w.isReleasedWhenClosed = false
+        w.animationBehavior = .none
+        w.canHide = false
+        w.setAccessibilityElement(false)              // VoiceOver не должен натыкаться на пустое окно во весь экран
+        let v = GlowView(frame: NSRect(origin: .zero, size: screen.frame.size))
         v.setAccessibilityElement(false)
         v.wantsLayer = true
         v.autoresizingMask = [.width, .height]
-        win.contentView = v
-        metal = v.layer as? CAMetalLayer
-        metal.device = renderer?.device
-        metal.pixelFormat = GlowRenderer.pixelFormat
-        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        metal.isOpaque = false
-        metal.framebufferOnly = true
-        metal.maximumDrawableCount = 2
-        metal.backgroundColor = .clear
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.win.orderFrontRegardless()
-        }
-        screenChanged()
-        // Окно всегда на экране (убирать и возвращать его ненадёжно: macOS иногда не возвращает — свечение пропадало).
-        // В простое оно «паркуется» в 1 точку за краем экрана: «снимок окна» (⌘⇧4 + пробел) его не цепляет.
-        park()
-        win.orderFrontRegardless()
+        w.contentView = v
+        guard let m = v.layer as? CAMetalLayer else { return }
+        m.device = renderer?.device
+        m.pixelFormat = GlowRenderer.pixelFormat
+        m.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        m.isOpaque = false
+        m.framebufferOnly = true
+        m.maximumDrawableCount = 2
+        m.backgroundColor = .clear
+        m.contentsScale = geo.scale
+        m.drawableSize = fullSize
+        win = w; metal = m
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        w.orderFrontRegardless()
     }
 
-    private var parked = false
-    private func park() {
-        guard let screen = NSScreen.screens.first else { return }
-        parked = true
-        win.setFrame(NSRect(x: screen.frame.minX - 40, y: screen.frame.minY - 40, width: 1, height: 1), display: false)
-    }
-    private func unpark() {
-        guard let screen = NSScreen.screens.first else { return }
-        parked = false
-        win.setFrame(screen.frame, display: false)
+    private func dropWindow() {
+        win?.orderOut(nil)
+        win?.contentView = nil
+        win = nil; metal = nil
     }
 
     func screenChanged() {
         guard let g = ScreenGeometry.main(), let screen = NSScreen.screens.first else { return }
         geo = g
-        if !parked && win.frame != screen.frame { win.setFrame(screen.frame, display: false) }
+        guard let win, let metal else { return }
+        if win.frame != screen.frame { win.setFrame(screen.frame, display: false) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         metal.contentsScale = g.scale
-        metal.drawableSize = link == nil ? CGSize(width: 8, height: 8) : fullSize
+        metal.drawableSize = fullSize
         CATransaction.commit()
     }
 
@@ -1113,24 +1111,16 @@ final class Overlay: NSObject {
     func wake() {
         guard renderer != nil else { return }
         if link == nil {
-            metal.drawableSize = fullSize             // в простое кадры крошечные — память не держим
             frames = 0; wokeAt = CACurrentMediaTime()
-            // приложение могли спрятать (после ссылки vunglow://) — у спрятанного macOS новые окна не показывает
-            if NSApp.isHidden {
-                NSApp.unhideWithoutActivation()
-                Log.write("Свечение: приложение было спрятано — показываю (после: \(NSApp.isHidden ? "всё ещё спрятано" : "ок"))")
-            }
-            unpark()
-            win.orderFrontRegardless()
-            // проверка через миг: окно правда видно? если нет — пишем в журнал подробности и выводим ещё раз
+            if win == nil { makeWindow() }
+            guard let view = win?.contentView else { Log.write("Свечение: не удалось создать окно"); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                guard let self, self.link != nil, !self.win.occlusionState.contains(.visible) else { return }
-                Log.write("Свечение: окно не видно (спрятано: \(NSApp.isHidden), активно: \(NSApp.isActive), на этом столе: \(self.win.isOnActiveSpace), "
-                          + "рамка: \(Int(self.win.frame.width))×\(Int(self.win.frame.height))) — вывожу ещё раз")
+                guard let self, self.link != nil, let w = self.win, !w.occlusionState.contains(.visible) else { return }
+                Log.write("Свечение: окно не видно (спрятано: \(NSApp.isHidden), на этом столе: \(w.isOnActiveSpace)) — вывожу ещё раз")
                 if NSApp.isHidden { NSApp.unhide(nil) }
-                self.win.orderFrontRegardless()
+                w.orderFrontRegardless()
             }
-            if #available(macOS 14.0, *), let view = win.contentView {
+            if #available(macOS 14.0, *) {
                 let l = view.displayLink(target: self, selector: #selector(step))
                 l.add(to: .main, forMode: .common)
                 link = l
@@ -1160,15 +1150,15 @@ final class Overlay: NSObject {
         lastOnlyPersistent = nil
         let sec = CACurrentMediaTime() - wokeAt
         if sec > 0.5 { Log.write(String(format: "Свечение: %d кадров за %.1f с (%.0f к/с)", frames, sec, Double(frames) / sec)) }
-        metal.drawableSize = CGSize(width: 8, height: 8)
-        park()                                        // свечения нет — окно уезжает за край экрана (1 точка)
+        dropWindow()                                  // свечения нет — окна нет
+        drewEmpty = true
     }
 
     @objc private func step() {
         guard let renderer, let engine else { return }
         let u = engine.uniforms(now: CACurrentMediaTime(), geo: geo)
         if u == nil && drewEmpty { sleep(); return }
-        guard let drawable = metal.nextDrawable(), let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard let drawable = metal?.nextDrawable(), let cb = renderer.queue.makeCommandBuffer() else { return }
         renderer.encode(u, into: drawable.texture, on: cb)
         cb.present(drawable)
         cb.commit()
@@ -1195,7 +1185,30 @@ final class Battery {
         }, ctx)?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
         }
+        watchAdapter()
         poll()
+    }
+
+    /// Быстрый путь: контроллер батареи (AppleSmartBattery) сообщает о кабеле сразу, а сводка питания macOS
+    /// (IOPS) — с опозданием до пары секунд. Слушаем оба, срабатывает тот, кто раньше; второй уже ничего не меняет.
+    private var port: IONotificationPortRef?
+    private var notifier: io_object_t = 0
+    private func watchAdapter() {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard svc != 0, let p = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        port = p
+        IONotificationPortSetDispatchQueue(p, .main)
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        IOServiceAddInterestNotification(p, svc, kIOGeneralInterest, { ctx, service, _, _ in
+            guard let ctx else { return }
+            let me = Unmanaged<Battery>.fromOpaque(ctx).takeUnretainedValue()
+            let v = IORegistryEntryCreateCFProperty(service, "AppleRawExternalConnected" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? Bool
+            guard let ac = v, ac != me.onAC else { return }
+            if let u = me.simulatedUntil, Date() < u { return }
+            me.update(ac: ac, percent: me.percent, fast: true)
+        }, ctx, &notifier)
+        IOObjectRelease(svc)
     }
 
     func poll() {
@@ -1228,11 +1241,15 @@ final class Battery {
         }
     }
 
-    private func update(ac: Bool, percent pct: Int) {
+    private var fastAt: Date?
+    private func update(ac: Bool, percent pct: Int, fast: Bool = false) {
+        if fast { fastAt = Date() } else if let f = fastAt, ac == onAC {     // для журнала: насколько быстрый путь опередил
+            fastAt = nil; Log.write(String(format: "Батарея: сводка macOS пришла на %.1f с позже", Date().timeIntervalSince(f)))
+        }
         let changed = started && ac != onAC && !quietSourceChange
         quietSourceChange = false
         if !started || changed || pct != percent {
-            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")")
+            Log.write("Батарея: \(pct)% \(ac ? "от сети" : "от батареи")\(changed ? " — источник сменился" : "")\(fast ? " (сразу, от контроллера)" : "")")
         }
         onAC = ac; percent = pct; started = true
         onChange?(changed)
