@@ -1035,6 +1035,8 @@ final class Overlay: NSObject {
     private weak var engine: Engine?
     private var win: NSWindow?
     private var metal: CAMetalLayer?
+    /// Отладка (vunglow://debug/capture): на минуту свечение можно снять скриншотом — проверить, что реально на экране.
+    static var capturableUntil = Date.distantPast
     private let renderer = GlowRenderer()
     private var geo = ScreenGeometry.main() ?? ScreenGeometry(size: CGSize(width: 1440, height: 900), scale: 2, notch: nil)
     private var link: AnyObject?                // CADisplayLink (macOS 14+) или Timer
@@ -1062,7 +1064,7 @@ final class Overlay: NSObject {
         w.ignoresMouseEvents = true
         w.level = .screenSaver
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        w.sharingType = .none                         // не попадает в скриншоты и запись экрана
+        w.sharingType = Overlay.capturableUntil > Date() ? .readOnly : .none   // не попадает в скриншоты (кроме отладки)
         w.isReleasedWhenClosed = false
         w.animationBehavior = .none
         w.canHide = false
@@ -2248,6 +2250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.write("Отладка: проверка заряда \(p)%")
                 announced = []
                 battery.simulate(p)
+            }
+            if parts.first == "capture" {
+                Overlay.capturableUntil = Date().addingTimeInterval(60)
+                Log.write("Отладка: свечение можно снимать скриншотом 60 с")
             }
             // vunglow://debug/notify/ru.keepcoder.Telegram или vunglow://debug/notify/25D366 — как настоящее уведомление
             if parts.count == 2, parts[0] == "notify" {
