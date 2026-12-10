@@ -7,6 +7,10 @@
   the glow flows from theme colors into the app’s colors mid-animation instead of waiting for the next notification.
 
 - Fix: window screenshots (⌘⇧4 then Space, or ⌘⇧5 → Window) work again — the glow window now leaves the screen when idle.
+- Charger connect/disconnect (MagSafe and USB-C) shows instantly — read straight from the kernel instead of waiting ~4 s for macOS.
+- Fix: the glow could stop appearing after hours of uptime or sleep — a fresh glow window is now made for every animation.
+- Runs on macOS 13+ and on Intel Macs (the build previously required the newest macOS and Apple Silicon).
+- Launching a second copy (e.g. from Downloads and then from Applications) replaces the first instead of doubling the glow.
 
 ## 0.3.0 — 2026-12-08
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).

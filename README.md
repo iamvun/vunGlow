@@ -35,7 +35,7 @@ The glow wraps around the camera notch, adapts to any Mac screen size automatica
 1. Download `vunGlow-x.y.z.zip` from [Releases](../../releases) and unzip it.
 2. Move **vunGlow.app** to **Applications** and open it.
 3. The first time, macOS will say it can't verify the developer (the app isn't notarized; that costs $99/year).
-   Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+   Click **Done**, open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm with your password.
 
 The icon appears in the menu bar. Try **Show animation** to see every effect.
 
@@ -82,7 +82,7 @@ Theme, brightness (with auto mode for light/dark backgrounds), saturation on dar
 
 ## Privacy
 
-vunGlow works fully offline. It collects nothing and sends nothing. A small local log is kept at `~/Library/Logs/vunGlow.log` to help with troubleshooting.
+vunGlow collects nothing and has no analytics. Its only network request: to color an iPhone notification, it looks up that app's icon in the App Store once (only the public app ID, like `com.viber`, is sent). Everything else works offline. A small local log is kept at `~/Library/Logs/vunGlow.log` to help with troubleshooting.
 
 ## License
 
@@ -99,7 +99,7 @@ vunGlow works fully offline. It collects nothing and sends nothing. A small loca
 1. Скачайте `vunGlow-x.y.z.zip` в разделе [Releases](../../releases) и распакуйте.
 2. Перенесите **vunGlow.app** в **Программы** и откройте.
 3. При первом запуске macOS скажет, что не может проверить разработчика (приложение не нотаризовано).
-   Откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз и нажмите **«Всё равно открыть»**.
+   Нажмите **«Готово»**, откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз, нажмите **«Всё равно открыть»** и подтвердите паролем.
 
 ### Фокусирование и уведомления
 
