@@ -18,7 +18,6 @@ import Combine
 import Metal
 import QuartzCore
 import IOKit.ps
-import notify
 import CoreAudio
 import ServiceManagement
 
@@ -1204,15 +1203,40 @@ final class Battery {
 
     /// Самый быстрый путь: служба питания macOS (powerd) рассылает «адаптер изменился» через ~0.03 с после того,
     /// как ядро увидело кабель; контроллер батареи — только через ~4 с при отключении. Разрешений не нужно.
-    private var notifyToken: Int32 = 0
+    /// Источник правды — ядро: пока блок питания подключён, у порта есть записи IOPortFeaturePowerSource
+    /// («USB-PD», «Brick ID»); при отключении ядро удаляет их сразу (а сводки macOS ещё ~4 с говорят «от сети»).
+    private var srcPort: IONotificationPortRef?
+    private var srcIters: [io_iterator_t] = []
     private func watchPowerd() {
-        notify_register_dispatch("com.apple.system.powermanagement.poweradapter", &notifyToken, .main) { [weak self] _ in
-            guard let self else { return }
-            if let u = self.simulatedUntil, Date() < u { return }
-            let ac = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() != nil
-            guard ac != self.onAC else { return }
-            self.update(ac: ac, percent: self.percent, fast: true)
+        guard let p = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        srcPort = p
+        IONotificationPortSetDispatchQueue(p, .main)
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        let cb: IOServiceMatchingCallback = { ctx, it in
+            while case let o = IOIteratorNext(it), o != 0 { IOObjectRelease(o) }
+            guard let ctx else { return }
+            let me = Unmanaged<Battery>.fromOpaque(ctx).takeUnretainedValue()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { me.kernelCheck() }   // записи уходят парой — ждём вторую
         }
+        for type in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var it: io_iterator_t = 0
+            if IOServiceAddMatchingNotification(p, type, IOServiceMatching("IOPortFeaturePowerSource"), cb, ctx, &it) == KERN_SUCCESS {
+                while case let o = IOIteratorNext(it), o != 0 { IOObjectRelease(o) }   // «взвести» уведомление
+                srcIters.append(it)
+            }
+        }
+    }
+
+    private func kernelCheck() {
+        if let u = simulatedUntil, Date() < u { return }
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPortFeaturePowerSource"), &it) == KERN_SUCCESS else { return }
+        var n = 0
+        while case let o = IOIteratorNext(it), o != 0 { n += 1; IOObjectRelease(o) }
+        IOObjectRelease(it)
+        let ac = n > 0
+        guard ac != onAC else { return }
+        update(ac: ac, percent: percent, fast: true)
     }
 
     /// Быстрый путь: контроллер батареи (AppleSmartBattery) сообщает о кабеле сразу, а сводка питания macOS
