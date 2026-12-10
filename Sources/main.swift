@@ -2221,6 +2221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         Log.write("— \(appName) \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") запущен —")
+        replaceOtherCopies()
         // не даём macOS усыплять приложение (App Nap), иначе события и анимации запаздывают
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                          reason: "vunGlow listens for system events")
@@ -2288,6 +2289,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         t.tolerance = 15
         RunLoop.main.add(t, forMode: .common)
         thermalChanged()
+    }
+
+    /// Уже работает другая копия vunGlow (запустили из «Загрузок», потом из «Программ», или поставили новую версию
+    /// поверх работающей) — иначе было бы два значка в строке меню и двойное свечение. Остаётся последняя запущенная.
+    private func replaceOtherCopies() {
+        let me = NSRunningApplication.current
+        let myStart = me.launchDate ?? Date()
+        // закрываем только тех, кто запущен раньше нас: две копии, запущенные одновременно, не закроют друг друга
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .filter { o in
+                guard o.processIdentifier != me.processIdentifier else { return false }
+                let t = o.launchDate ?? .distantPast
+                return t < myStart || (t == myStart && o.processIdentifier < me.processIdentifier)
+            }
+        for o in others {
+            Log.write("Уже работала другая копия (\(o.bundleURL?.path ?? "?")) — закрываю её")
+            o.terminate()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !o.isTerminated { o.forceTerminate() } }
+        }
     }
 
     // MARK: Ссылки vunglow:// (для «Команд»)
