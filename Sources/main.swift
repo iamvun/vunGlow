@@ -1017,8 +1017,17 @@ final class Engine {
         func v(_ c: RGB) -> SIMD4<Float> { SIMD4(Float(c.r / 255 * depth), Float(c.g / 255 * depth), Float(c.b / 255 * depth), 1) }
         u.a = (v(from[0]), v(from[1]), v(from[2]), v(from[3]))
         u.b = (v(to[0]), v(to[1]), v(to[2]), v(to[3]))
+        // диагностика: один раз за событие, около пика — что реально уходит в шейдер
+        let tNow = now - run.start
+        if tNow > 0.4, diagLogged != run.start {
+            diagLogged = run.start
+            Log.write(String(format: "Свечение «%@»: яркость %.2f (сырая %.2f), фон %.2f, толщина %.2f",
+                             run.fx.id, amp, rawAmp, lt, thick))
+            if !amp.isFinite || !lt.isFinite { light = nil; Log.write("Свечение: сбой чисел — сбрасываю яркость фона") }
+        }
         return u
     }
+    private var diagLogged = -1.0
 
     /// Только состояние (без разового события) — можно рисовать реже, 30 кадров/с.
     var onlyPersistent: Bool { oneOff == nil && persistent != nil }
