@@ -883,7 +883,11 @@ final class Engine {
     }
 
     func setPersistent(_ fx: Effect?) {
-        if fx?.id == persistent?.fx.id { return }
+        if fx?.id == persistent?.fx.id {
+            // состояние начало гаснуть, но снова нужно (выключили и сразу включили) — иначе оно бы тихо пропало
+            if let fx, persistentFadeStart != nil { persistent = Run(fx: fx, start: CACurrentMediaTime()); persistentFadeStart = nil; overlay?.wake() }
+            return
+        }
         if let fx {
             persistent = Run(fx: fx, start: CACurrentMediaTime())
             persistentFadeStart = nil
@@ -1116,11 +1120,17 @@ final class Overlay: NSObject {
     }
 
     private var fullSize: CGSize { CGSize(width: geo.size.width * geo.scale, height: geo.size.height * geo.scale) }
-    private var frames = 0, wokeAt = 0.0
+    private var frames = 0, wokeAt = 0.0, lastStep = 0.0
 
     /// Запустить отрисовку по кадрам (если ещё не идёт).
     func wake() {
         guard renderer != nil else { return }
+        // сторож: отрисовка «идёт», но кадров нет больше 1.5 с (экран спал, сменился, окно потерялось) —
+        // начинаем с чистого листа: новое окно и новая подписка на кадры, как при свежем запуске
+        if link != nil, CACurrentMediaTime() - max(lastStep, wokeAt) > 1.5 {
+            Log.write(String(format: "Свечение: кадры не шли %.0f с — пересоздаю окно", CACurrentMediaTime() - max(lastStep, wokeAt)))
+            sleep()
+        }
         if link == nil {
             frames = 0; wokeAt = CACurrentMediaTime()
             if win == nil { makeWindow() }
@@ -1166,6 +1176,7 @@ final class Overlay: NSObject {
     }
 
     @objc private func step() {
+        lastStep = CACurrentMediaTime()
         guard let renderer, let engine else { return }
         let u = engine.uniforms(now: CACurrentMediaTime(), geo: geo)
         if u == nil && drewEmpty { sleep(); return }
@@ -1680,11 +1691,18 @@ enum AppTint {
     /// Приложения нет на этом Mac (уведомление с iPhone) — один раз узнаём иконку в App Store по bundle id.
     /// В запросе только публичный идентификатор приложения; ответ запоминается навсегда.
     static func prefetch(_ id: String) {
-        guard cache[id] == nil, !loading.contains(id) else { return }
+        guard isBundleID(id), cache[id] == nil, !loading.contains(id) else { return }
         if NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil { _ = of(id); return }   // своё — сразу
         loading.insert(id)
         let region = Locale.current.region?.identifier.lowercased() ?? "us"
         lookup(id, countries: Array(Set([region, "us"])).sorted { a, _ in a == region })
+    }
+
+    /// Похоже на идентификатор приложения (com.example.App). Отладочная ссылка vunglow://debug/notify/<…> может прийти
+    /// с любого сайта — в App Store и в кэш не уходит что попало.
+    static func isBundleID(_ id: String) -> Bool {
+        (3...155).contains(id.count) && id.contains(".")
+            && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || ".-_".unicodeScalars.contains($0) }
     }
 
     private static func lookup(_ id: String, countries: [String]) {
@@ -2155,7 +2173,7 @@ final class SettingsWindow {
             let host = NSHostingView(rootView: view)
             // меряем естественную высоту содержимого без прокрутки
             let ideal = NSHostingView(rootView: view.content).fittingSize
-            let screen = NSScreen.main ?? NSScreen.screens[0]
+            guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
             let vis = screen.visibleFrame                       // без строки меню и Dock
             let w = ideal.width
             let h = min(ideal.height, vis.height - 24)
