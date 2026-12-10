@@ -7,6 +7,6 @@ VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
 mkdir -p dist
 ZIP="dist/vunGlow-$VER.zip"
 rm -f "$ZIP"
-ditto -c -k --sequesterRsrc --keepParent build/vunGlow.app "$ZIP"
+ditto -c -k --norsrc --noextattr --keepParent build/vunGlow.app "$ZIP"
 shasum -a 256 "$ZIP"
 echo "Готово: $ZIP"
