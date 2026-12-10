@@ -16,9 +16,16 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "Компилирую…"
-swiftc -O -swift-version 5 Sources/main.swift -o "$APP/Contents/MacOS/vunGlow" \
-  -framework AppKit -framework SwiftUI -framework IOKit -framework CoreAudio -framework ServiceManagement -framework Metal -framework QuartzCore \
-  || { echo "Сборка не удалась."; exit 1; }
+# Минимальная macOS — как LSMinimumSystemVersion в Info.plist. Без -target swiftc ставит версию этого Mac
+# (например, 26.0) — и на macOS 13–15 приложение не запустится. Две архитектуры: Apple Silicon и Intel.
+MINOS=$(/usr/libexec/PlistBuddy -c "Print LSMinimumSystemVersion" Info.plist)
+for ARCH in arm64 x86_64; do
+  swiftc -O -swift-version 5 -target "$ARCH-apple-macos$MINOS" Sources/main.swift -o "build/vunGlow-$ARCH" \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework CoreAudio -framework ServiceManagement -framework Metal -framework QuartzCore \
+    || { echo "Сборка не удалась ($ARCH)."; exit 1; }
+done
+lipo -create build/vunGlow-arm64 build/vunGlow-x86_64 -output "$APP/Contents/MacOS/vunGlow"
+rm -f build/vunGlow-arm64 build/vunGlow-x86_64
 [ -x "$APP/Contents/MacOS/vunGlow" ] || { echo "Сборка не удалась."; exit 1; }
 
 cp Info.plist "$APP/Contents/Info.plist"
