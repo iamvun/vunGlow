@@ -1197,17 +1197,18 @@ final class Battery {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
         }
         watchAdapter()
-        watchPowerd()
+        watchKernel()
         poll()
     }
 
-    /// Самый быстрый путь: служба питания macOS (powerd) рассылает «адаптер изменился» через ~0.03 с после того,
-    /// как ядро увидело кабель; контроллер батареи — только через ~4 с при отключении. Разрешений не нужно.
-    /// Источник правды — ядро: пока блок питания подключён, у порта есть записи IOPortFeaturePowerSource
-    /// («USB-PD», «Brick ID»); при отключении ядро удаляет их сразу (а сводки macOS ещё ~4 с говорят «от сети»).
+    /// Самый быстрый путь — ядро: пока блок питания подключён, у порта есть записи IOPortFeaturePowerSource
+    /// («USB-PD», «Brick ID»); при отключении ядро удаляет их сразу (а контроллер батареи и сводка macOS
+    /// ещё ~4 с говорят «от сети»). Разрешений не нужно. Только на Mac с батареей: у настольного Mac такие записи
+    /// бывают у монитора или хаба с зарядкой, и их отключение — не «зарядка отключена».
+    private var hasBattery = false
     private var srcPort: IONotificationPortRef?
     private var srcIters: [io_iterator_t] = []
-    private func watchPowerd() {
+    private func watchKernel() {
         guard let p = IONotificationPortCreate(kIOMainPortDefault) else { return }
         srcPort = p
         IONotificationPortSetDispatchQueue(p, .main)
@@ -1228,6 +1229,7 @@ final class Battery {
     }
 
     private func kernelCheck() {
+        guard hasBattery else { return }
         if let u = simulatedUntil, Date() < u { return }
         var it: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPortFeaturePowerSource"), &it) == KERN_SUCCESS else { return }
@@ -1274,6 +1276,7 @@ final class Battery {
                    desc["Type"] as? String == "InternalBattery" || desc["Type"] == nil,
                    let cur = desc["Current Capacity"] as? Int, let mx = desc["Max Capacity"] as? Int, mx > 0 {
                     pct = Int((Double(cur) * 100 / Double(mx)).rounded())
+                    hasBattery = true
                 }
             }
         }
