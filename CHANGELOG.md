@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-13
+First public release.
+
 - **Notifications glow in all the colors of the app’s icon** — up to four, plus white and a deep black
   (Gmail: red, blue, green, yellow; Telegram: blue and white; Bybit: orange, white, black). Every app gets its own look.
 - iPhone app colors are fetched the moment the notification arrives (before the banner); if the App Store answers later,
   the glow flows from theme colors into the app’s colors mid-animation instead of waiting for the next notification.
-
 - Fix: window screenshots (⌘⇧4 then Space, or ⌘⇧5 → Window) work again — the glow window now leaves the screen when idle.
 - Charger connect/disconnect (MagSafe and USB-C) shows instantly — read straight from the kernel instead of waiting ~4 s for macOS.
 - Fix: the glow could stop appearing after hours of uptime or sleep — a fresh glow window is now made for every animation.
@@ -13,8 +14,9 @@
 - Launching a second copy (e.g. from Downloads and then from Applications) replaces the first instead of doubling the glow.
 - Overheating now reacts earlier: one short warm glow once the Mac has been warm for 5 s; the constant glow is kept for real
   overheating. No repeats when the temperature hovers around the threshold.
-
-## 0.3.0 — 2026-12-08
+- Never asks for folder access: wallpapers in Downloads, Desktop or Documents are no longer opened for auto brightness.
+- Charger: no repeated animations while plugging in.
+- Focus detection also looks for the icon key used before macOS 26.
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
 - **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;
   a small tap for repeats from the same app. No permissions; the notification text is never read.
@@ -33,8 +35,8 @@
   - AirPods & headphones are detected via the audio output device (no Bluetooth permission);
   - Focus works through a Shortcuts automation and `vunglow://focus/on|off` links (no Full Disk Access);
   - auto brightness uses your wallpaper and light/dark mode (no Screen Recording).
-- **New look:** the glow is drawn by a Metal shader — flowing colors, a crisp edge, and a “press” animation for every event
-  (designed in `notes/DESIGN.md`). Six themes, custom color per event, duration slider, saturation & halo settings.
+- **New look:** the glow is drawn by a Metal shader — flowing colors, a crisp edge, and a “press” animation for every event.
+  Six themes, custom color per event, duration slider, saturation & halo settings.
 - Adapts to any screen size (13" and 15" MacBook Air, MacBook Pro, external displays) automatically.
 - New event: AirPods moved to another device (e.g. iPhone).
 - Low-battery warnings: fire once per threshold until you charge, and are never too dim to notice.

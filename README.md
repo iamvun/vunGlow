@@ -6,7 +6,7 @@
 <p align="center">Soft light around your Mac's screen when something happens.<br>
 A tiny menu bar app · macOS 13+ · free & open source</p>
 
-<!-- Demo: put a short screen recording here, e.g. docs/demo.gif or a YouTube link -->
+<p align="center"><img src="docs/demo.gif" width="640" alt="vunGlow reacting to notifications, AirPods, low battery and the charger"></p>
 
 **[Русская версия ниже ↓](#русский)**
 
@@ -20,7 +20,7 @@ vunGlow shows a living, Apple‑style glow along the edges of your screen. Color
 | AirPods disconnected / moved to iPhone | light gathers to the ears / drifts down to the bottom and fades |
 | Charger connected / disconnected | a press at the left edge (where the ports are), color spreads both ways / light pulls back to the port |
 | Battery 15% / 10% / 5% | the whole edge presses once / twice / a calm heartbeat until you plug in |
-| Overheating | a quiet warm haze; a cool blue wash from the top when the Mac cools down |
+| Overheating | one short warm haze when the Mac gets warm, a constant one while it's really hot; a cool blue wash when it cools down |
 | Focus on / off | dusk from the top / morning from the bottom |
 | Notification | a tap at the top right, right when the banner lands — in all the colors of the app’s icon (Gmail: red, blue, green, yellow; Bybit: orange, white and a deep black), so you know the app by its glow; a small tap for repeats |
 
@@ -28,7 +28,7 @@ Six themes — Classic, Radiance, Aurora, Sunset, Neon, Pastel — or your own c
 
 The glow wraps around the camera notch, adapts to any Mac screen size automatically, never blocks clicks, and doesn't appear in screenshots or screen recordings. It is drawn by a Metal shader only while an event plays — at rest vunGlow uses 0% CPU and GPU. With “Reduce motion” on, colors stop flowing and only the brightness changes.
 
-**No permissions.** vunGlow doesn't ask for Screen Recording, Bluetooth or Full Disk Access.
+**No permissions.** vunGlow never asks for Screen Recording, Bluetooth, Accessibility, Full Disk Access or access to your folders.
 
 ## Install
 
@@ -37,7 +37,19 @@ The glow wraps around the camera notch, adapts to any Mac screen size automatica
 3. The first time, macOS will say it can't verify the developer (the app isn't notarized; that costs $99/year).
    Click **Done**, open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm with your password.
 
-The icon appears in the menu bar. Try **Show animation** to see every effect.
+The icon (a dashed rectangle) appears in the menu bar. Try **Show animation** to see every effect.
+Don't see it? On MacBooks with a notch, a crowded menu bar can hide icons behind the notch — open `vunglow://settings` in your browser instead.
+
+**Update:** quit vunGlow and replace the app in Applications — your settings stay.
+**Uninstall:** turn off **Open at login**, quit and delete the app. Leftovers: `~/Library/Preferences/com.iamvun.vunglow.plist` and `~/Library/Logs/vunGlow.log`.
+
+### Compatibility
+
+Runs on macOS 13 and later, Apple Silicon and Intel. Developed and tested on a MacBook Air M4 with macOS 26 and 27; older versions and
+real Intel Macs haven't been tried yet — please [open an issue](../../issues) if something doesn't glow. Good to know:
+- **Notifications** and **AirPods moved to iPhone** read the system log, which macOS allows only for administrator accounts. Everything else works in any account.
+- The glow appears on the main display (the one with the menu bar).
+- Battery and charger events need a Mac with a battery.
 
 ### Build from source
 
@@ -82,9 +94,11 @@ Theme, brightness (with auto mode for light/dark backgrounds), saturation on dar
 
 ## Privacy
 
-vunGlow collects nothing and has no analytics. Its only network request: to color an iPhone notification, it looks up that app's icon in the App Store once (only the public app ID, like `com.viber`, is sent). Everything else works offline. A small local log is kept at `~/Library/Logs/vunGlow.log` to help with troubleshooting.
+vunGlow collects nothing and has no analytics. Its only network request: to color an iPhone notification, it looks up that app's icon in the App Store once (only the public app ID, like `com.viber`, is sent). Everything else works offline. A small local log (what glowed and when, including which app sent a notification, never its text) is kept at `~/Library/Logs/vunGlow.log` for troubleshooting and never leaves your Mac.
 
 ## License
+
+Not affiliated with Apple. AirPods, MacBook and macOS are trademarks of Apple Inc.
 
 [MIT](LICENSE) · made by [iamvun](https://www.youtube.com/@iamvun)
 
@@ -92,7 +106,7 @@ vunGlow collects nothing and has no analytics. Its only network request: to colo
 
 ## Русский
 
-**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (всеми цветами иконки приложения — узнаёте приложение по свету). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений.**
+**vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (всеми цветами иконки приложения — узнаёте приложение по свету). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений** — даже доступа к папкам не попросит.
 
 ### Установка
 
@@ -100,6 +114,15 @@ vunGlow collects nothing and has no analytics. Its only network request: to colo
 2. Перенесите **vunGlow.app** в **Программы** и откройте.
 3. При первом запуске macOS скажет, что не может проверить разработчика (приложение не нотаризовано).
    Нажмите **«Готово»**, откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз, нажмите **«Всё равно открыть»** и подтвердите паролем.
+
+Значок (пунктирный прямоугольник) появится в строке меню, там же **«Показать анимацию»**. Не видно значка? На маках с вырезом он может спрятаться за вырез — откройте в браузере `vunglow://settings`.
+
+**Обновить:** закройте vunGlow и замените приложение в «Программах», настройки сохранятся. **Удалить:** выключите «Запускать при входе», закройте и удалите приложение.
+
+### Совместимость
+
+macOS 13 и новее, Apple Silicon и Intel. Проверено на MacBook Air M4 с macOS 26 и 27; на более старых версиях и настоящих Intel-маках ещё не пробовали — если что-то не светится, [напишите](../../issues).
+Уведомления и «AirPods ушли на iPhone» работают только в учётной записи администратора: так macOS ограничивает системный журнал. Свечение появляется на главном экране.
 
 ### Фокусирование и уведомления
 
