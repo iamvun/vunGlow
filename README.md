@@ -102,7 +102,7 @@ vunGlow collects nothing and has no analytics. Its only network request: to colo
 
 Not affiliated with Apple. AirPods, MacBook and macOS are trademarks of Apple Inc.
 
-[MIT](LICENSE) · made by [iamvun](https://www.youtube.com/@iamvun)
+[MIT](LICENSE) · made by [iamvun](https://www.youtube.com/@iamvunn)
 
 ---
 
@@ -147,4 +147,4 @@ macOS 13 и новее, Apple Silicon и Intel. Проверено на MacBook 
 git clone https://github.com/iamvun/vunGlow.git && cd vunGlow && ./build.sh
 ```
 
-Лицензия MIT · автор — [iamvun](https://www.youtube.com/@iamvun)
+Лицензия MIT · автор — [iamvun](https://www.youtube.com/@iamvunn)
