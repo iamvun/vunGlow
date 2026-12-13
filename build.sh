@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 
 if ! xcode-select -p >/dev/null 2>&1; then
-  echo "Нужны Command Line Tools. Сейчас откроется установщик — после установки запусти build.sh ещё раз."
+  echo "Нужны Command Line Tools: установите их и запустите build.sh ещё раз. / Install Command Line Tools, then run build.sh again."
   xcode-select --install
   exit 1
 fi
@@ -15,7 +15,7 @@ APP="build/vunGlow.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-echo "Компилирую…"
+echo "Компилирую… / Compiling…"
 # Минимальная macOS — как LSMinimumSystemVersion в Info.plist. Без -target swiftc ставит версию этого Mac
 # (например, 26.0) — и на macOS 13–15 приложение не запустится. Две архитектуры: Apple Silicon и Intel.
 MINOS=$(/usr/libexec/PlistBuddy -c "Print LSMinimumSystemVersion" Info.plist)
@@ -36,12 +36,8 @@ codesign --force --sign - "$APP"
 
 [ "$1" = "--no-install" ] && { echo "Собрано: $APP"; exit 0; }
 
-# старая версия под прежним названием
-pkill -x EdgeGlow 2>/dev/null || true
-rm -rf /Applications/EdgeGlow.app
-
 pkill -x vunGlow 2>/dev/null || true
 rm -rf /Applications/vunGlow.app
 cp -R "$APP" /Applications/
 open /Applications/vunGlow.app
-echo "Готово. Иконка в строке меню → «Показать анимацию»."
+echo "Готово: иконка в строке меню → «Показать анимацию». / Done: menu bar icon → Show animation."

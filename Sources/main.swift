@@ -38,6 +38,9 @@ enum Log {
     }()
 
     static func write(_ s: String) {
+        #if GLOW_TEST
+        return                                      // проверка кадров не должна вытеснять настоящий журнал
+        #else
         let line = "\(fmt.string(from: Date()))  \(s)\n"
         q.async {
             let fm = FileManager.default
@@ -52,6 +55,7 @@ enum Log {
                 try? Data(line.utf8).write(to: url)
             }
         }
+        #endif
     }
 }
 
@@ -561,7 +565,7 @@ final class Backdrop {
         if url != wallURL {
             wallURL = url
             wallLuma = nil
-            if let url {
+            if let url, Backdrop.readable(url) {
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     let l = Backdrop.edgeLuma(of: url)
                     DispatchQueue.main.async {
@@ -573,6 +577,15 @@ final class Backdrop {
             }
         }
         recompute()
+    }
+
+    /// Можно ли открыть картинку без вопроса macOS «Разрешить доступ к папке…». «Загрузки», «Рабочий стол», «Документы»,
+    /// iCloud, внешние диски и папки других приложений защищены — туда не лезем, хватает светлой/тёмной темы.
+    static func readable(_ url: URL, home: String = NSHomeDirectory()) -> Bool {
+        let p = url.resolvingSymlinksInPath().path
+        if p.contains(".photoslibrary/") { return false }
+        return ["/System/", "/Library/", "/Users/Shared/", home + "/Pictures/",
+                home + "/Library/Application Support/com.apple.wallpaper/"].contains { p.hasPrefix($0) }
     }
 
     private func recompute() {
@@ -1065,7 +1078,7 @@ final class Overlay: NSObject {
     }
 
     /// Окно свечения создаётся заново на каждое событие и уничтожается после — ровно как при свежем запуске.
-    /// Долгоживущее окно (часы работы, сон Mac, смена столов) у Ивана трижды переставало показываться,
+    /// Долгоживущее окно (часы работы, сон Mac, смена столов) трижды переставало показываться,
     /// хотя кадры рисовались; свежее окно показывается всегда. В простое окна нет вовсе — «снимок окна» не цепляет.
     private func makeWindow() {
         guard let screen = NSScreen.screens.first else { return }
@@ -1587,7 +1600,10 @@ final class FocusWatcher: ObservableObject {
     private func iconShown() -> Bool {
         let app = "com.apple.controlcenter" as CFString
         CFPreferencesAppSynchronize(app)
-        let v = CFPreferencesCopyAppValue("NSStatusItem VisibleCC FocusModes" as CFString, app)
+        var v = CFPreferencesCopyAppValue("NSStatusItem VisibleCC FocusModes" as CFString, app)
+        if v == nil, #unavailable(macOS 26.0) {      // до macOS 26 ключ назывался так
+            v = CFPreferencesCopyAppValue("NSStatusItem Visible FocusModes" as CFString, app)
+        }
         return ((v as? NSNumber)?.intValue ?? 0) != 0
     }
 
@@ -2272,6 +2288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var heat: Effect? = nil                         // постоянное свечение перегрева
     private var heatLogic = HeatLogic()
     private var heatCheck: DispatchWorkItem?
+    private var heatSimEnd: DispatchWorkItem?
     private var heatSimulated: Int?                 // отладка: притвориться, что Mac на этой ступени
     var announced = Set<Int>()                      // о каких порогах (15, 10) уже предупредили с последней зарядки
     var quietUntil = Date().addingTimeInterval(3)   // тишина после запуска и пробуждения
@@ -2387,7 +2404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard url.scheme?.lowercased() == "vunglow" else { return }
         let host = url.host?.lowercased() ?? ""
         let arg = url.pathComponents.dropFirst().first?.lowercased() ?? ""
-        Log.write("Ссылка: \(url.absoluteString)")
+        Log.write("Ссылка: \(url.absoluteString.prefix(200))")
         switch host {
         case "focus":
             guard arg == "on" || arg == "off" else { return }
@@ -2409,6 +2426,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 heatSimulated = Int(parts[1]).flatMap { (0...3).contains($0) ? $0 : nil }
                 Log.write("Отладка: нагрев \(heatSimulated.map(String.init) ?? "настоящий")")
                 thermalChanged()
+                heatSimEnd?.cancel()                // ссылку можно открыть и с сайта — имитация сама кончается через минуту
+                let w = DispatchWorkItem { [weak self] in self?.heatSimulated = nil; self?.thermalChanged() }
+                heatSimEnd = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: w)
             }
             if parts.first == "capture" {
                 Overlay.capturableUntil = Date().addingTimeInterval(60)
@@ -2555,6 +2576,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let log = NSMenuItem(title: L("Открыть журнал", "Open log"), action: #selector(openLog), keyEquivalent: "")
         log.target = self
         dsub.addItem(log)
+        dsub.addItem(.separator())
+        let info = Bundle.main.infoDictionary
+        dsub.addItem(NSMenuItem(title: "\(appName) \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))",
+                                action: nil, keyEquivalent: ""))
         debug.submenu = dsub
         menu.addItem(debug)
 
