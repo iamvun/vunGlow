@@ -30,7 +30,7 @@ rm -f build/vunGlow-arm64 build/vunGlow-x86_64
 
 cp Info.plist "$APP/Contents/Info.plist"
 chmod 644 "$APP/Contents/Info.plist"   # в репозитории файл 600 — другим пользователям этого Mac он был бы нечитаем
-cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp Resources/vunGlow.icns "$APP/Contents/Resources/"
 xattr -cr "$APP"
 codesign --force --sign - "$APP"
 

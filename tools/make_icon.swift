@@ -1,5 +1,5 @@
 // Рисует иконку vunGlow: сама иконка — экран с вырезом, по его краю течёт свет (ярче справа вверху, где «стучат» уведомления).
-// Запуск: swiftc -O tools/make_icon.swift -o build/make_icon && build/make_icon  → Resources/AppIcon.icns и docs/icon.png
+// Запуск: swiftc -O tools/make_icon.swift -o build/make_icon && build/make_icon  → Resources/vunGlow.icns и docs/icon.png
 // Каждый размер рисуется отдельно: в мелких свет толще, а вырез крупнее — иначе они пропадают.
 import AppKit
 
@@ -86,6 +86,6 @@ for s in [16, 32, 128, 256, 512] {
 save(render(256), "docs/icon.png")
 let p = Process()
 p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-p.arguments = ["-c", "icns", set, "-o", "Resources/AppIcon.icns"]
+p.arguments = ["-c", "icns", set, "-o", "Resources/vunGlow.icns"]
 try! p.run(); p.waitUntilExit()
-print(p.terminationStatus == 0 ? "ok → Resources/AppIcon.icns, docs/icon.png" : "iconutil не справился")
+print(p.terminationStatus == 0 ? "ok → Resources/vunGlow.icns, docs/icon.png" : "iconutil не справился")
