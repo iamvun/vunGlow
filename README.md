@@ -37,7 +37,7 @@ The glow wraps around the camera notch, adapts to any Mac screen size automatica
 3. The first time, macOS will say it can't verify the developer (the app isn't notarized; that costs $99/year).
    Click **Done**, open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm with your password.
 
-The icon (a dashed rectangle) appears in the menu bar. Try **Show animation** to see every effect.
+On the first launch vunGlow shows one glow and opens its settings. The icon (a dashed rectangle) lives in the menu bar. Try **Show animation** to see every effect.
 Don't see it? On MacBooks with a notch, a crowded menu bar can hide icons behind the notch — open `vunglow://settings` in your browser instead.
 
 **Update:** quit vunGlow and replace the app in Applications — your settings stay.
@@ -115,7 +115,7 @@ Not affiliated with Apple. AirPods, MacBook and macOS are trademarks of Apple In
 3. При первом запуске macOS скажет, что не может проверить разработчика (приложение не нотаризовано).
    Нажмите **«Готово»**, откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз, нажмите **«Всё равно открыть»** и подтвердите паролем.
 
-Значок (пунктирный прямоугольник) появится в строке меню, там же **«Показать анимацию»**. Не видно значка? На маках с вырезом он может спрятаться за вырез — откройте в браузере `vunglow://settings`.
+При первом запуске vunGlow один раз засветится и откроет настройки. Значок (пунктирный прямоугольник) живёт в строке меню, там же **«Показать анимацию»**. Не видно значка? На маках с вырезом он может спрятаться за вырез — откройте в браузере `vunglow://settings`.
 
 **Обновить:** закройте vunGlow и замените приложение в «Программах», настройки сохранятся. **Удалить:** выключите «Запускать при входе», закройте и удалите приложение.
 

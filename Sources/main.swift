@@ -200,10 +200,14 @@ final class Settings: ObservableObject {
         focusLinked = d.bool(forKey: "focusLinked")
     }
 
+    /// Самый первый запуск на этом Mac — поздороваться (AppDelegate.welcome).
+    private(set) static var firstRun = false
+
     /// Один раз переносим из старой версии (EdgeGlow) включённые/выключенные события.
     /// Параметры свечения не переносим: теперь это другой движок с другими шкалами.
     private static func migrateFromEdgeGlow(_ d: UserDefaults) {
         guard !d.bool(forKey: "migrated.edgeglow") else { return }
+        firstRun = true
         d.set(true, forKey: "migrated.edgeglow")
         for k in ["brightness", "thickness", "wave", "topDim", "smoothness", "speed", "pulse"] { d.removeObject(forKey: k) }
         guard let old = UserDefaults(suiteName: "app.edgeglow") else { return }
@@ -2370,6 +2374,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         t.tolerance = 15
         RunLoop.main.add(t, forMode: .common)
         thermalChanged()
+        _ = Settings.shared                             // настройки прочитаны — знаем, первый ли это запуск
+        if Settings.firstRun { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.welcome() } }
+    }
+
+    /// Первый запуск: значок в строке меню легко не заметить (а за вырезом — и не увидеть), поэтому один раз
+    /// открываем настройки и показываем свечение.
+    private func welcome() {
+        Log.write("Первый запуск — приветствие")
+        openSettings()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.engine.play(Effects.airpodsOn, force: true) }
     }
 
     /// Уже работает другая копия vunGlow (запустили из «Загрузок», потом из «Программ», или поставили новую версию
