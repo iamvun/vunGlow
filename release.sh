@@ -11,4 +11,5 @@ ditto -c -k --norsrc --noextattr --keepParent build/vunGlow.app "$ZIP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/build/vunGlow.app" 2>/dev/null || true
 rm -rf build/vunGlow.app      # чтобы Spotlight не показывал вторую копию
 shasum -a 256 "$ZIP"
-echo "Готово: $ZIP"
+cp "$ZIP" dist/vunGlow.zip      # копия с постоянным именем: на неё ведёт кнопка «Скачать» в README
+echo "Готово: $ZIP и dist/vunGlow.zip — в релиз нужно загрузить ОБА файла"

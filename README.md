@@ -6,6 +6,8 @@
 <p align="center">Soft light around your Mac's screen when something happens.<br>
 A tiny menu bar app · macOS 13+ · free & open source</p>
 
+<p align="center"><a href="https://github.com/iamvun/vunGlow/releases/latest/download/vunGlow.zip"><img src="docs/download.svg" width="300" alt="Download for Mac"></a></p>
+
 <p align="center"><img src="docs/demo.gif" width="640" alt="vunGlow reacting to notifications, AirPods, low battery and the charger"></p>
 
 **[Русская версия ниже ↓](#русский)**
@@ -32,7 +34,7 @@ The glow wraps around the camera notch, adapts to any Mac screen size automatica
 
 ## Install
 
-1. Download `vunGlow-x.y.z.zip` from [Releases](../../releases) and unzip it.
+1. [Download vunGlow](https://github.com/iamvun/vunGlow/releases/latest/download/vunGlow.zip) and unzip it (all versions are in [Releases](../../releases)).
 2. Move **vunGlow.app** to **Applications** and open it.
 3. The first time, macOS will say it can't verify the developer (the app isn't notarized; that costs $99/year).
    Click **Done**, open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm with your password.
@@ -106,11 +108,13 @@ Not affiliated with Apple. AirPods, MacBook and macOS are trademarks of Apple In
 
 ## Русский
 
+<p align="center"><a href="https://github.com/iamvun/vunGlow/releases/latest/download/vunGlow.zip"><img src="docs/download-ru.svg" width="300" alt="Скачать для Mac"></a></p>
+
 **vunGlow** — маленькое приложение для строки меню: живое свечение по краям экрана Mac на системные события — низкий заряд (15/10/5%), зарядка, AirPods, перегрев, Фокусирование, уведомления (всеми цветами иконки приложения — узнаёте приложение по свету). Цвета текут, как краска в воде, а каждое событие «нажимает» на край экрана в своём месте. Шесть тем или свой цвет для каждого события; размер экрана подхватывается автоматически. Свечение обтекает вырез камеры, не мешает кликам и не попадает в скриншоты и запись экрана. **Никаких системных разрешений** — даже доступа к папкам не попросит.
 
 ### Установка
 
-1. Скачайте `vunGlow-x.y.z.zip` в разделе [Releases](../../releases) и распакуйте.
+1. [Скачайте vunGlow](https://github.com/iamvun/vunGlow/releases/latest/download/vunGlow.zip) и распакуйте (все версии — в [Releases](../../releases)).
 2. Перенесите **vunGlow.app** в **Программы** и откройте.
 3. При первом запуске macOS скажет, что не может проверить разработчика (приложение не нотаризовано).
    Нажмите **«Готово»**, откройте **Системные настройки → Конфиденциальность и безопасность**, пролистайте вниз, нажмите **«Всё равно открыть»** и подтвердите паролем.
