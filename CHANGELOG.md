@@ -17,6 +17,7 @@ First public release.
 - Never asks for folder access: wallpapers in Downloads, Desktop or Documents are no longer opened for auto brightness.
 - Charger: no repeated animations while plugging in.
 - The very first launch says hello: one glow and the settings window.
+- New app icon: the icon itself is a glowing screen with a notch.
 - Focus detection also looks for the icon key used before macOS 26.
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
 - **New event: notifications.** A tap at the top right, in sync with the banner, colored like the sending app’s icon;
