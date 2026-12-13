@@ -2376,6 +2376,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         thermalChanged()
         _ = Settings.shared                             // настройки прочитаны — знаем, первый ли это запуск
         if Settings.firstRun { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.welcome() } }
+        else if launchedByHand { openSettings() }
+    }
+
+    /// Нажали на иконку приложения (Программы, Spotlight, Dock), а оно уже работает — открываем настройки.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
+    }
+
+    /// Запустил человек, а не система: не автозапуск при входе, не ссылка vunglow:// и не ./build.sh.
+    private var openedByLink = false
+    private var launchedAtLogin = false
+    private var launchedByHand: Bool {
+        if openedByLink || launchedAtLogin || CommandLine.arguments.contains("--background") { return false }
+        // запасной признак автозапуска: он включён, а в систему вошли меньше двух минут назад (по запуску Dock)
+        let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.launchDate
+        if SMAppService.mainApp.status == .enabled, let dock, Date().timeIntervalSince(dock) < 120 { return false }
+        return true
+    }
+    func applicationWillFinishLaunching(_ n: Notification) {
+        let e = NSAppleEventManager.shared().currentAppleEvent
+        launchedAtLogin = e?.eventID == AEEventID(kAEOpenApplication)
+            && e?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
     }
 
     /// Первый запуск: значок в строке меню легко не заметить (а за вырезом — и не увидеть), поэтому один раз
@@ -2408,6 +2431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Ссылки vunglow:// (для «Команд»)
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        openedByLink = true
         for url in urls { handle(url) }
         // ссылка «будит» приложение и забирает фокус у текущего окна — возвращаем фокус тому, кто был впереди.
         // Не прячем приложение (NSApp.hide): у спрятанного macOS не показывает окно свечения.

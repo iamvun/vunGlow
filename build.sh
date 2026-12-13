@@ -39,5 +39,8 @@ codesign --force --sign - "$APP"
 pkill -x vunGlow 2>/dev/null || true
 rm -rf /Applications/vunGlow.app
 cp -R "$APP" /Applications/
-open /Applications/vunGlow.app
+# копия из build/ больше не нужна: иначе Spotlight показывает две vunGlow
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/$APP" 2>/dev/null || true
+rm -rf "$APP"
+open /Applications/vunGlow.app --args --background
 echo "Готово: иконка в строке меню → «Показать анимацию». / Done: menu bar icon → Show animation."
