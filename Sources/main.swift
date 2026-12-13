@@ -1336,6 +1336,51 @@ final class Battery {
     }
 }
 
+// HEAT-BEGIN (этот кусок проверяет tools/heat_test.sh)
+/// Когда показывать нагрев. Ступени macOS: 0 норма, 1 «fair» (тёплый), 2 «serious», 3 «critical».
+/// Тёплый 5 с → одно короткое свечение; «serious» 5 с → постоянное; норма 5 с → «остыл».
+/// От повторов на границе: ступень должна продержаться, а после «остыл» — пауза 5 минут
+/// (если Mac и после паузы тёплый — покажем). «serious» паузу обходит: это важно.
+struct HeatLogic {
+    enum Act { case warm, alarmOn, alarmOff, cool }
+    static let hold = 5.0, alarmRelease = 30.0, pause = 300.0
+
+    private(set) var level = 0
+    private(set) var shown = false                  // о нагреве уже сказали — ждём остывания
+    private(set) var alarm = false                  // горит постоянное свечение
+    private var warmSince: Double?, calmSince: Double?, hotSince: Double?, mildSince: Double?
+    private var lastCool = -Double.infinity
+
+    mutating func set(_ l: Int, now: Double) {
+        level = l
+        warmSince = l >= 1 ? warmSince ?? now : nil
+        calmSince = l >= 1 ? nil : calmSince ?? now
+        hotSince = l >= 2 ? hotSince ?? now : nil
+        mildSince = l >= 2 ? nil : mildSince ?? now
+    }
+
+    /// Ближайшее, что может случиться при нынешней ступени, и когда.
+    var next: (act: Act, at: Double)? {
+        if shown, let t = calmSince { return (.cool, t + Self.hold) }
+        if !alarm, let t = hotSince { return (.alarmOn, t + Self.hold) }
+        if alarm, let t = mildSince { return (.alarmOff, t + Self.alarmRelease) }
+        if !shown, let t = warmSince { return (.warm, max(t + Self.hold, lastCool + Self.pause)) }
+        return nil
+    }
+
+    mutating func step(now: Double) -> Act? {
+        guard let n = next, now >= n.at else { return nil }
+        switch n.act {
+        case .warm: shown = true
+        case .alarmOn: shown = true; alarm = true
+        case .alarmOff: alarm = false
+        case .cool: shown = false; alarm = false; lastCool = now
+        }
+        return n.act
+    }
+}
+// HEAT-END
+
 /// AirPods и другие Bluetooth-наушники — по смене устройства вывода звука (CoreAudio, разрешений не нужно).
 final class AudioWatcher {
     enum Change { case connected, disconnected, away }
@@ -2224,7 +2269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastBanner: (app: String, at: Date)?
     let settingsWindow = SettingsWindow()
     var statusItem: NSStatusItem!
-    var heat: Effect? = nil
+    var heat: Effect? = nil                         // постоянное свечение перегрева
+    private var heatLogic = HeatLogic()
+    private var heatCheck: DispatchWorkItem?
+    private var heatSimulated: Int?                 // отладка: притвориться, что Mac на этой ступени
     var announced = Set<Int>()                      // о каких порогах (15, 10) уже предупредили с последней зарядки
     var quietUntil = Date().addingTimeInterval(3)   // тишина после запуска и пробуждения
     var activity: NSObjectProtocol?
@@ -2356,6 +2404,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 announced = []
                 battery.simulate(p)
             }
+            // vunglow://debug/heat/1 — притвориться, что Mac нагрет (0–3); vunglow://debug/heat/off — вернуть настоящее
+            if parts.count == 2, parts[0] == "heat" {
+                heatSimulated = Int(parts[1]).flatMap { (0...3).contains($0) ? $0 : nil }
+                Log.write("Отладка: нагрев \(heatSimulated.map(String.init) ?? "настоящий")")
+                thermalChanged()
+            }
             if parts.first == "capture" {
                 Overlay.capturableUntil = Date().addingTimeInterval(60)
                 Log.write("Отладка: свечение можно снимать скриншотом 60 с")
@@ -2441,15 +2495,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshPersistent()
     }
 
+    /// Ступень нагрева сменилась (или подошёл срок проверки) — решает HeatLogic.
     func thermalChanged() {
-        let was = heat
-        switch ProcessInfo.processInfo.thermalState {
-        case .serious, .critical: heat = Effects.hot
-        default: heat = nil
+        let names = ["норма", "тёплый (fair)", "горячий (serious)", "критический (critical)"]
+        let level = heatSimulated ?? ProcessInfo.processInfo.thermalState.rawValue
+        let now = CACurrentMediaTime()
+        if level != heatLogic.level { Log.write("Нагрев: ступень — \(names[min(level, 3)])") }
+        heatLogic.set(level, now: now)
+        while let act = heatLogic.step(now: now) {
+            switch act {
+            case .warm: Log.write("Нагрев: показываю один раз"); engine.play(Effects.hot)
+            case .alarmOn: Log.write("Нагрев: горячо — постоянное свечение"); heat = Effects.hot
+            case .alarmOff: Log.write("Нагрев: уже не горячо — гашу"); heat = nil
+            case .cool: Log.write("Нагрев: остыл"); engine.play(Effects.cool); heat = nil
+            }
         }
-        if (was == nil) != (heat == nil) { Log.write("Нагрев: \(heat == nil ? "остыл" : "горячо")") }
-        if was != nil, heat == nil { engine.play(Effects.cool) }
         refreshPersistent()
+        heatCheck?.cancel()
+        guard let n = heatLogic.next else { return }
+        let w = DispatchWorkItem { [weak self] in self?.thermalChanged() }
+        heatCheck = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, n.at - now + 0.05), execute: w)
     }
 
     func refreshPersistent() {

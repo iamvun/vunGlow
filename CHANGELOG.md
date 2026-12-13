@@ -11,6 +11,8 @@
 - Fix: the glow could stop appearing after hours of uptime or sleep — a fresh glow window is now made for every animation.
 - Runs on macOS 13+ and on Intel Macs (the build previously required the newest macOS and Apple Silicon).
 - Launching a second copy (e.g. from Downloads and then from Applications) replaces the first instead of doubling the glow.
+- Overheating now reacts earlier: one short warm glow once the Mac has been warm for 5 s; the constant glow is kept for real
+  overheating. No repeats when the temperature hovers around the threshold.
 
 ## 0.3.0 — 2026-12-08
 - **Focus is detected automatically** — no Shortcuts automation, no permissions (Shortcuts links still work as a fallback).
